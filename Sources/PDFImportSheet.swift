@@ -75,10 +75,6 @@ public final class PDFImportState: ObservableObject {
         }
         if let count = PDFSplitter.estimateSlices(document: document, options: options) {
             estimatedTotalSlices = count
-            // Auto-switch export target if > 30 slices since .g3b max is 30 frames per file
-            if !isManualCrop && count > 30 && options.exportTarget == .loadIntoEditor {
-                options.exportTarget = .exportChunkedG3B
-            }
         } else {
             estimatedTotalSlices = nil
             errorMessage = L10n.t("Invalid page range (e.g. 1-3, 5).", "Intervallo pagine non valido (es. 1-3, 5).")

@@ -142,7 +142,8 @@ public struct MainContentView: View {
             isPresented: Binding(
                 get: { vm.pdfImportState != nil },
                 set: { if !$0 { vm.pdfImportState = nil } }
-            )
+            ),
+            onDismiss: vm.pdfImportSheetDidDismiss
         ) {
             if let pdfState = vm.pdfImportState {
                 PDFImportSheet(vm: vm, state: pdfState)
@@ -1399,7 +1400,7 @@ private struct AboutSheet: View {
                 .font(.subheadline)
                 .foregroundColor(.accentColor)
 
-            Text("v2.0.0 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
+            Text("v2.0.1 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
                 .font(.caption)
                 .foregroundColor(.secondary)
 

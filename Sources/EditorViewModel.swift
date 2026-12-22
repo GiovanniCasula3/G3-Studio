@@ -77,6 +77,7 @@ public final class EditorViewModel: ObservableObject {
     @Published public var isShowingCalculatorPreview: Bool = false
     @Published public var isShowingRGB565Inline: Bool = false
     @Published public var pdfImportState: PDFImportState?
+    private var showPreviewAfterPDFImport = false
     public let calculatorPreviewState = CalculatorPreviewState()
     @Published public var isDropTargeted: Bool = false
     @Published public var dragBaseOffset: CGSize?
@@ -249,7 +250,14 @@ public final class EditorViewModel: ObservableObject {
             return
         }
         addRecentFile(url)
+        showPreviewAfterPDFImport = false
         self.pdfImportState = state
+    }
+
+    func pdfImportSheetDidDismiss() {
+        guard showPreviewAfterPDFImport else { return }
+        showPreviewAfterPDFImport = false
+        isShowingCalculatorPreview = hasPDFPreview && currentSourceImage != nil
     }
 
     public func executePDFImport(state: PDFImportState, onDone: @escaping () -> Void) {
@@ -288,6 +296,7 @@ public final class EditorViewModel: ObservableObject {
                             ? L10n.t(" (first 30 of \(slices.count))", " (prime 30 di \(slices.count))")
                             : ""
                         self.statusMessage = "\(images.count) \(L10n.t("PDF slices loaded", "porzioni PDF caricate"))\(suffix)"
+                        self.showPreviewAfterPDFImport = true
                         onDone()
                     }
                 } catch {
