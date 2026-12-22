@@ -28,11 +28,27 @@ public final class EditorViewModel: ObservableObject {
     ]
     public static let g3Extensions: Set<String> = ["g3p", "g3b"]
 
+    private struct PDFFrameEdits {
+        let transform: ImageTransformState
+        let undoStack: [ImageTransformState]
+        let redoStack: [ImageTransformState]
+    }
+
     // Content state
     @Published public var mode: LoadedContentMode = .empty
-    @Published public var sourceImages: [CGImage] = []
+    @Published public var sourceImages: [CGImage] = [] {
+        didSet {
+            pdfPreviewRenderer = nil
+            pdfPreviewFrame = nil
+            pdfFrameEdits.removeAll()
+            dragBaseOffset = nil
+        }
+    }
+    private var pdfPreviewRenderer: PDFSlicePreviewRenderer?
+    private var pdfFrameEdits: [Int: PDFFrameEdits] = [:]
+    @Published private var pdfPreviewFrame: (index: Int, image: CGImage)?
     @Published public var sourceURLs: [URL] = []
-    @Published public var selectedFrameIndex: Int = 0
+    @Published public private(set) var selectedFrameIndex: Int = 0
     @Published public var thumbnailPage: Int = 0 // 10 thumbnails per page
     @Published public var transform: ImageTransformState = .identity
     @Published public var axisState: AxisState = .default
@@ -98,6 +114,39 @@ public final class EditorViewModel: ObservableObject {
     public var currentSourceImage: CGImage? {
         guard selectedFrameIndex >= 0 && selectedFrameIndex < sourceImages.count else { return nil }
         return sourceImages[selectedFrameIndex]
+    }
+
+    var hasPDFPreview: Bool { pdfPreviewRenderer != nil }
+
+    func transform(forFrameAt index: Int) -> ImageTransformState {
+        guard hasPDFPreview, index != selectedFrameIndex else { return transform }
+        return applyingCurrentFilters(to: pdfFrameEdits[index]?.transform ?? .identity)
+    }
+
+    var exportTransforms: [ImageTransformState] {
+        sourceImages.indices.map { transform(forFrameAt: $0) }
+    }
+
+    private func applyingCurrentFilters(to geometry: ImageTransformState) -> ImageTransformState {
+        var result = geometry
+        result.enhancement = transform.enhancement
+        result.dither = transform.dither
+        return result
+    }
+
+    var currentPDFPreviewImage: CGImage? {
+        guard let frame = pdfPreviewFrame, frame.index == selectedFrameIndex else { return nil }
+        return frame.image
+    }
+
+    func refreshPDFPreview() async {
+        guard let renderer = pdfPreviewRenderer else { return }
+        let index = selectedFrameIndex
+        guard currentPDFPreviewImage == nil else { return }
+        let image = await renderer.render(at: index)
+        guard !Task.isCancelled, renderer === pdfPreviewRenderer,
+              index == selectedFrameIndex, let image else { return }
+        pdfPreviewFrame = (index, image)
     }
 
     public var hasEditableMedia: Bool {
@@ -222,6 +271,8 @@ public final class EditorViewModel: ObservableObject {
                         state.isProcessing = false
                         self.teardownMovie()
                         self.sourceImages = images
+                        self.pdfPreviewRenderer = PDFSlicePreviewRenderer(document: doc, slices: limited)
+                        self.isShowingRGB565Inline = false
                         self.sourceURLs = [url]
                         self.selectedFrameIndex = 0
                         self.thumbnailPage = 0
@@ -726,13 +777,26 @@ public final class EditorViewModel: ObservableObject {
     public func undo() {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(transform)
-        transform = prev
+        transform = hasPDFPreview ? applyingCurrentFilters(to: prev) : prev
     }
 
     public func redo() {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(transform)
-        transform = next
+        transform = hasPDFPreview ? applyingCurrentFilters(to: next) : next
+    }
+
+    func panFrame(translation: CGSize, pointsPerPixel: CGFloat) {
+        guard hasEditableMedia, currentSourceImage != nil, pointsPerPixel > 0 else { return }
+        if dragBaseOffset == nil {
+            pushUndoSnapshot()
+            dragBaseOffset = CGSize(width: transform.offsetX, height: transform.offsetY)
+        }
+        guard let base = dragBaseOffset else { return }
+        var updated = transform
+        updated.offsetX = base.width + translation.width / pointsPerPixel
+        updated.offsetY = base.height + translation.height / pointsPerPixel
+        transform = updated
     }
 
     public func adjustToWidth() {
@@ -797,10 +861,16 @@ public final class EditorViewModel: ObservableObject {
         transform.freeRotationDegrees = clamped
     }
 
+    private var resetTransform: ImageTransformState {
+        hasPDFPreview ? applyingCurrentFilters(to: .identity) : .identity
+    }
+
+    var canResetAdjustments: Bool { transform != resetTransform }
+
     public func resetAdjustments() {
-        guard transform != .identity else { return }
+        guard canResetAdjustments else { return }
         pushUndoSnapshot()
-        transform = .identity
+        transform = resetTransform
     }
 
     public func toggleAxes() {
@@ -813,7 +883,17 @@ public final class EditorViewModel: ObservableObject {
     // MARK: - Thumbnail Navigation
 
     public func selectFrame(_ index: Int) {
-        guard index >= 0 && index < sourceImages.count else { return }
+        guard sourceImages.indices.contains(index) else { return }
+        if hasPDFPreview && index != selectedFrameIndex {
+            let nextTransform = transform(forFrameAt: index)
+            pdfFrameEdits[selectedFrameIndex] = PDFFrameEdits(
+                transform: transform, undoStack: undoStack, redoStack: redoStack
+            )
+            undoStack = pdfFrameEdits[index]?.undoStack ?? []
+            redoStack = pdfFrameEdits[index]?.redoStack ?? []
+            dragBaseOffset = nil
+            transform = nextTransform
+        }
         selectedFrameIndex = index
         thumbnailPage = index / 10
     }
@@ -874,7 +954,8 @@ public final class EditorViewModel: ObservableObject {
         statusMessage = L10n.converting
 
         let images = self.sourceImages
-        let xform = self.transform
+        let transforms = self.exportTransforms
+        let dither = self.transform.dither
         let viewWindow = self.effectiveViewWindow
         let startTime = self.preferences.startTime
         let stepTime = self.preferences.stepTime
@@ -884,8 +965,8 @@ public final class EditorViewModel: ObservableObject {
             do {
                 var renderedFrames: [CGImage] = []
                 renderedFrames.reserveCapacity(images.count)
-                for img in images {
-                    guard let rendered = CasioImageRenderer.render(image: img, transform: xform, pixelScale: 1) else {
+                for (img, framing) in zip(images, transforms) {
+                    guard let rendered = CasioImageRenderer.render(image: img, transform: framing, pixelScale: 1) else {
                         throw G3FormatError.bitmapCreationFailed
                     }
                     renderedFrames.append(rendered)
@@ -898,13 +979,13 @@ public final class EditorViewModel: ObservableObject {
                         viewWindow: viewWindow,
                         startTime: startTime,
                         stepTime: stepTime,
-                        ditherMode: xform.dither
+                        ditherMode: dither
                     )
                 } else {
                     data = try G3FormatEncoder.encodeG3P(
                         image: renderedFrames[0],
                         viewWindow: viewWindow,
-                        ditherMode: xform.dither
+                        ditherMode: dither
                     )
                 }
 

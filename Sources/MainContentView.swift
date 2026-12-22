@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 public struct MainContentView: View {
     @ObservedObject var vm: EditorViewModel
+    @Environment(\.displayScale) private var backingScale
 
     // Calculator logical frame size inside preview (scaled nicely for retina)
     private let calcAspect: CGFloat = 2.0 // 384 / 192
@@ -131,6 +132,9 @@ public struct MainContentView: View {
         .sheet(isPresented: $vm.isShowingAboutSheet) {
             AboutSheet(vm: vm)
         }
+        .task(id: vm.currentSourceImage.map(ObjectIdentifier.init)) {
+            await vm.refreshPDFPreview()
+        }
         .sheet(isPresented: $vm.isShowingCalculatorPreview) {
             CalculatorPreviewSheet(vm: vm, state: vm.calculatorPreviewState)
         }
@@ -253,7 +257,7 @@ public struct MainContentView: View {
             CasioToolButton(
                 icon: "arrow.counterclockwise",
                 tooltip: L10n.resetEdits,
-                isEnabled: vm.transform != .identity && !isG3Preview
+                isEnabled: vm.canResetAdjustments && !isG3Preview
             ) {
                 vm.resetAdjustments()
             }
@@ -357,6 +361,12 @@ public struct MainContentView: View {
 
     // MARK: - Center Display Canvas (384×192 exact crop frame)
 
+    private var canvasPreviewLabel: String {
+        if vm.isShowingRGB565Inline { return "384×192 · RGB565 LIVE" }
+        if vm.hasPDFPreview { return L10n.t("PDF preview · 384×192 export", "Anteprima PDF · esportazione 384×192") }
+        return "384×192 · 24-bit"
+    }
+
     private var canvasArea: some View {
         GeometryReader { geo in
             let availW = max(320, geo.size.width - 24)
@@ -364,6 +374,7 @@ public struct MainContentView: View {
             let calcW = min(availW, availH * calcAspect)
             let calcH = calcW / calcAspect
             let displayScale = calcW / 384.0
+            let previewPixelScale = CasioImageRenderer.previewPixelScale(width: calcW, displayScale: backingScale)
 
             ZStack {
                 // Dark checkered workspace background
@@ -395,11 +406,11 @@ public struct MainContentView: View {
                                     .resizable()
                                     .frame(width: calcW, height: calcH)
                             } else if let rendered = CasioImageRenderer.render(
-                                image: img,
+                                image: vm.currentPDFPreviewImage ?? img,
                                 transform: isG3Preview ? .identity : vm.transform,
-                                pixelScale: 2
+                                pixelScale: previewPixelScale
                             ) {
-                                Image(decorative: rendered, scale: 2.0, orientation: .up)
+                                Image(decorative: rendered, scale: CGFloat(previewPixelScale), orientation: .up)
                                     .interpolation(.high)
                                     .resizable()
                                     .frame(width: calcW, height: calcH)
@@ -441,15 +452,7 @@ public struct MainContentView: View {
                     .gesture(
                         DragGesture()
                             .onChanged { value in
-                                guard !isG3Preview, vm.currentSourceImage != nil else { return }
-                                if vm.dragBaseOffset == nil {
-                                    vm.pushUndoSnapshot()
-                                    vm.dragBaseOffset = CGSize(width: vm.transform.offsetX, height: vm.transform.offsetY)
-                                }
-                                if let base = vm.dragBaseOffset {
-                                    vm.transform.offsetX = base.width + Double(value.translation.width / displayScale)
-                                    vm.transform.offsetY = base.height + Double(value.translation.height / displayScale)
-                                }
+                                vm.panFrame(translation: value.translation, pointsPerPixel: displayScale)
                             }
                             .onEnded { _ in
                                 vm.dragBaseOffset = nil
@@ -466,7 +469,7 @@ public struct MainContentView: View {
                                     Circle()
                                         .fill(vm.isShowingRGB565Inline ? Color.green : Color.white.opacity(0.35))
                                         .frame(width: 6, height: 6)
-                                    Text(vm.isShowingRGB565Inline ? "384×192 · RGB565 LIVE" : "384×192 · 24-bit")
+                                    Text(canvasPreviewLabel)
                                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 }
                                 .foregroundColor(.white.opacity(0.9))
@@ -1036,7 +1039,7 @@ private struct ThumbnailStripView: View {
                             ZStack(alignment: .topLeading) {
                                 if let thumb = CasioImageRenderer.makeThumbnail(
                                     from: vm.sourceImages[idx],
-                                    transform: isG3Preview ? .identity : vm.transform
+                                    transform: isG3Preview ? .identity : vm.transform(forFrameAt: idx)
                                 ) {
                                     Image(decorative: thumb, scale: 1.0, orientation: .up)
                                         .resizable()

@@ -13,14 +13,16 @@ public enum CalculatorModelStyle: String, CaseIterable, Identifiable {
 @MainActor
 public final class CalculatorPreviewState: ObservableObject {
     @Published public var model: CalculatorModelStyle = .fxCG50
-    @Published public var showPicturePlotUI: Bool = true
+    @Published public var showPicturePlotUI: Bool = false
     @Published public var showPixelGrid: Bool = false
+    @Published var simulateLCD: Bool = true
     @Published public var showAxes: Bool = false
-    @Published public var scaleFactor: Double = 1.5 // 1.0x (384px), 1.5x (576px), 2.0x (768px)
+    @Published public var scaleFactor: Double = 1
     @Published public var isPlayingSlideshow: Bool = false
     @Published public var estimatedSizeBytes: Int?
     @Published public var isCalculatingSize: Bool = false
     private var slideshowTimer: Timer?
+    private var sizeEstimateTask: Task<Void, Never>?
 
     public init() {}
 
@@ -47,51 +49,67 @@ public final class CalculatorPreviewState: ObservableObject {
         isPlayingSlideshow = false
     }
 
+    func cancelSizeEstimate() {
+        sizeEstimateTask?.cancel()
+        sizeEstimateTask = nil
+        isCalculatingSize = false
+    }
+
     public func computeEstimatedSize(vm: EditorViewModel) {
-        guard !vm.sourceImages.isEmpty else {
-            estimatedSizeBytes = nil
+        cancelSizeEstimate()
+        if case .g3Preview(_, _, _, _, _, let fileSize, _, _, _) = vm.mode {
+            estimatedSizeBytes = fileSize
             return
         }
+
         let images = vm.sourceImages
-        let xform = vm.transform
-        let isG3 = {
-            if case .g3Preview = vm.mode { return true }
-            return false
-        }()
+        estimatedSizeBytes = nil
+        guard !images.isEmpty else { return }
+        let transforms = vm.exportTransforms
+        let dither = vm.transform.dither
         let vw = vm.effectiveViewWindow
         let st = vm.preferences.startTime
         let step = vm.preferences.stepTime
         isCalculatingSize = true
-        estimatedSizeBytes = nil
 
-        Task.detached(priority: .utility) {
+        sizeEstimateTask = Task.detached(priority: .utility) {
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
             var rendered: [CGImage] = []
-            for img in images {
-                let finalXform = isG3 ? .identity : xform
-                if let r = CasioImageRenderer.render(image: img, transform: finalXform, pixelScale: 1) {
-                    rendered.append(r)
+            for (image, transform) in zip(images, transforms) {
+                guard !Task.isCancelled else { return }
+                if let frame = CasioImageRenderer.render(image: image, transform: transform, pixelScale: 1) {
+                    rendered.append(frame)
                 }
             }
+
             let size: Int?
             if rendered.count == 1 {
-                size = try? G3FormatEncoder.encodeG3P(image: rendered[0], viewWindow: vw, ditherMode: isG3 ? .none : xform.dither).count
+                size = try? G3FormatEncoder.encodeG3P(image: rendered[0], viewWindow: vw, ditherMode: dither).count
             } else if rendered.count >= 2 && rendered.count <= 30 {
-                size = try? G3FormatEncoder.encodeG3B(images: rendered, viewWindow: vw, startTime: st, stepTime: step, ditherMode: isG3 ? .none : xform.dither).count
+                size = try? G3FormatEncoder.encodeG3B(images: rendered, viewWindow: vw, startTime: st, stepTime: step, ditherMode: dither).count
             } else {
                 size = nil
             }
+
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 self.estimatedSizeBytes = size
                 self.isCalculatingSize = false
             }
         }
     }
+
 }
 
 public struct CalculatorPreviewSheet: View {
     @ObservedObject var vm: EditorViewModel
     @ObservedObject var state: CalculatorPreviewState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var backingScale
 
     public init(vm: EditorViewModel, state: CalculatorPreviewState) {
         self.vm = vm
@@ -103,24 +121,39 @@ public struct CalculatorPreviewSheet: View {
         return false
     }
 
-    private var lcdWidth: CGFloat { 384.0 * CGFloat(state.scaleFactor) }
-    private var lcdImageHeight: CGFloat { 192.0 * CGFloat(state.scaleFactor) }
-    private var statusBarHeight: CGFloat { state.showPicturePlotUI ? 24.0 * CGFloat(state.scaleFactor) : 0 }
-    private var softKeyHeight: CGFloat { state.showPicturePlotUI ? 22.0 * CGFloat(state.scaleFactor) : 0 }
+    private var simulateLCD: Bool { !vm.hasPDFPreview || state.simulateLCD }
+
+    private var nativeG3Frame: CGImage? {
+        guard isG3Preview, let frame = vm.currentSourceImage,
+              frame.width <= 384, frame.height <= 216 else { return nil }
+        return frame
+    }
+
+    private var imageWidth: Int { nativeG3Frame?.width ?? G3FormatEncoder.width }
+    private var imageHeight: Int { nativeG3Frame?.height ?? G3FormatEncoder.height }
+    private var pointsPerPixel: CGFloat { state.scaleFactor / backingScale }
+    private var lcdWidth: CGFloat { CGFloat(imageWidth) * pointsPerPixel }
+    private var lcdImageHeight: CGFloat { CGFloat(imageHeight) * pointsPerPixel }
+    private var statusBarHeight: CGFloat { state.showPicturePlotUI ? 24 * pointsPerPixel : 0 }
+    private var softKeyHeight: CGFloat { state.showPicturePlotUI ? 22 * pointsPerPixel : 0 }
 
     public var body: some View {
         VStack(spacing: 16) {
             // Header
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("Calculator LCD Preview", "Anteprima Display Calcolatrice"))
+                    Text(simulateLCD
+                         ? L10n.t("Calculator LCD Preview", "Anteprima display calcolatrice")
+                         : L10n.t("Document Preview", "Anteprima documento"))
                         .font(.headline)
-                    Text(L10n.t(
-                        "Exact 16-bit RGB565 quantization (384×192 px) as displayed on CASIO fx-CG calculators",
-                        "Quantizzazione reale RGB565 a 16 bit (384×192 px) come apparirà su CASIO fx-CG"
-                    ))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    if simulateLCD {
+                        Text(L10n.t(
+                            "File image: \(imageWidth)×\(imageHeight) px RGB565 · LCD: 384×216 px",
+                            "Immagine nel file: \(imageWidth)×\(imageHeight) px RGB565 · LCD: 384×216 px"
+                        ))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    }
                 }
 
                 Spacer()
@@ -139,9 +172,22 @@ public struct CalculatorPreviewSheet: View {
                 }
             }
 
-            // Realistic Calculator Bezel
-            calculatorShell
-                .padding(.vertical, 4)
+            if vm.hasPDFPreview {
+                Picker(L10n.t("Preview mode", "Modalità anteprima"), selection: $state.simulateLCD) {
+                    Text(L10n.t("Calculator LCD", "Display calcolatrice")).tag(true)
+                    Text(L10n.t("Document HD", "Documento HD")).tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 290)
+            }
+
+            if simulateLCD {
+                calculatorShell
+                    .padding(.vertical, 4)
+            } else {
+                previewFrame
+            }
 
             // Playback controls when multiple frames are loaded
             if vm.sourceImages.count > 1 {
@@ -178,6 +224,44 @@ public struct CalculatorPreviewSheet: View {
                 .controlSize(.small)
             }
 
+            if vm.hasPDFPreview {
+                HStack(spacing: 8) {
+                    Button {
+                        state.stopSlideshow()
+                        vm.zoomBy(factor: 1 / 1.15)
+                    } label: {
+                        Label(L10n.t("Zoom out", "Riduci zoom"), systemImage: "minus.magnifyingglass")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(vm.transform.zoom <= 0.1)
+
+                    Text(vm.transform.zoom, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .frame(minWidth: 42)
+
+                    Button {
+                        state.stopSlideshow()
+                        vm.zoomBy(factor: 1.15)
+                    } label: {
+                        Label(L10n.t("Zoom in", "Aumenta zoom"), systemImage: "plus.magnifyingglass")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(vm.transform.zoom >= 16)
+
+                    Button(L10n.t("Reset framing", "Ripristina inquadratura")) {
+                        state.stopSlideshow()
+                        vm.resetAdjustments()
+                    }
+                    .disabled(!vm.canResetAdjustments)
+
+                    Text(L10n.t("Drag the image to move this frame.", "Trascina l’immagine per spostare questo fotogramma."))
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
             // Filter & Dithering controls right inside Calculator Preview!
             if !isG3Preview {
                 HStack(spacing: 14) {
@@ -192,9 +276,6 @@ public struct CalculatorPreviewSheet: View {
                         }
                         .labelsHidden()
                         .frame(width: 145)
-                        .onChange(of: vm.transform.enhancement) { _, _ in
-                            state.computeEstimatedSize(vm: vm)
-                        }
                     }
 
                     HStack(spacing: 6) {
@@ -208,34 +289,40 @@ public struct CalculatorPreviewSheet: View {
                         }
                         .labelsHidden()
                         .frame(width: 140)
-                        .onChange(of: vm.transform.dither) { _, _ in
-                            state.computeEstimatedSize(vm: vm)
-                        }
                     }
                 }
             }
 
             // Display options bar
             HStack(spacing: 16) {
-                Picker("", selection: $state.model) {
-                    ForEach(CalculatorModelStyle.allCases) { style in
-                        Text(style.rawValue).tag(style)
+                if simulateLCD {
+                    Picker("", selection: $state.model) {
+                        ForEach(CalculatorModelStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .frame(width: 170)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 170)
 
-                Picker("", selection: $state.scaleFactor) {
+                Picker(L10n.t("Preview size", "Dimensione anteprima"), selection: $state.scaleFactor) {
                     Text("1×").tag(1.0)
-                    Text("1.5×").tag(1.5)
                     Text("2×").tag(2.0)
+                    Text("3×").tag(3.0)
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .frame(width: 120)
+                .help(L10n.t(
+                    "At 1×, each file pixel uses one screen pixel",
+                    "A 1× ogni pixel del file occupa un pixel dello schermo"
+                ))
 
-                Toggle(L10n.t("Picture Plot UI", "UI Picture Plot"), isOn: $state.showPicturePlotUI)
+                if simulateLCD {
+                    Toggle(L10n.t("Picture Plot UI", "UI Picture Plot"), isOn: $state.showPicturePlotUI)
+                    Toggle(L10n.t("LCD Grid", "Griglia LCD"), isOn: $state.showPixelGrid)
+                }
                 Toggle(L10n.t("Axes", "Assi"), isOn: $state.showAxes)
-                Toggle(L10n.t("LCD Grid", "Griglia LCD"), isOn: $state.showPixelGrid)
             }
             .font(.caption)
 
@@ -263,11 +350,17 @@ public struct CalculatorPreviewSheet: View {
         .padding(20)
         .frame(minWidth: 520)
         .onAppear {
+            state.simulateLCD = true
+            state.scaleFactor = 1
             state.showAxes = vm.axisState.isVisible
+        }
+        .onChange(of: vm.exportTransforms, initial: true) { _, _ in
             state.computeEstimatedSize(vm: vm)
         }
         .onDisappear {
             state.stopSlideshow()
+            state.cancelSizeEstimate()
+            vm.dragBaseOffset = nil
         }
     }
 
@@ -298,38 +391,7 @@ public struct CalculatorPreviewSheet: View {
                     lcdStatusBar
                 }
 
-                // Exact 384×192 RGB565 quantized image
-                ZStack {
-                    Color.white
-                    if let src = vm.currentSourceImage,
-                       let rendered = CasioImageRenderer.render(
-                           image: src,
-                           transform: isG3Preview ? .identity : vm.transform,
-                           pixelScale: 1
-                       ),
-                       let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(
-                           from: rendered,
-                           ditherMode: isG3Preview ? .none : vm.transform.dither
-                       ) {
-                        Image(decorative: rgb565, scale: 1.0, orientation: .up)
-                            .interpolation(.none)
-                            .resizable()
-                            .frame(width: lcdWidth, height: lcdImageHeight)
-                    } else {
-                        Text(L10n.t("No Image", "Nessuna immagine"))
-                            .foregroundColor(.gray)
-                    }
-
-                    if state.showAxes {
-                        calcAxesOverlay
-                    }
-
-                    if state.showPixelGrid {
-                        pixelGridOverlay
-                    }
-                }
-                .frame(width: lcdWidth, height: lcdImageHeight)
-                .clipped()
+                previewFrame
 
                 if state.showPicturePlotUI {
                     lcdSoftKeyBar
@@ -378,8 +440,57 @@ public struct CalculatorPreviewSheet: View {
         .shadow(color: .black.opacity(0.55), radius: 20, y: 10)
     }
 
+    private var previewFrame: some View {
+        let transform = isG3Preview ? ImageTransformState.identity : vm.transform
+        let pixelScale = simulateLCD ? 1 : CasioImageRenderer.previewPixelScale(
+            width: lcdWidth, displayScale: backingScale
+        )
+        let source = simulateLCD ? vm.currentSourceImage : (vm.currentPDFPreviewImage ?? vm.currentSourceImage)
+        let preview = nativeG3Frame ?? source.flatMap { image in
+            guard let rendered = CasioImageRenderer.render(
+                image: image, transform: transform, pixelScale: pixelScale
+            ) else { return nil }
+            if simulateLCD {
+                return G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: transform.dither)
+            }
+            return rendered
+        }
+
+        return ZStack {
+            Color.white
+            if let preview {
+                Image(decorative: preview, scale: CGFloat(pixelScale), orientation: .up)
+                    .interpolation(simulateLCD ? .none : .high)
+                    .resizable()
+            } else {
+                Text(L10n.t("No Image", "Nessuna immagine"))
+                    .foregroundColor(.gray)
+            }
+
+            if state.showAxes {
+                calcAxesOverlay
+            }
+
+            if simulateLCD && state.showPixelGrid {
+                pixelGridOverlay
+            }
+        }
+        .frame(width: lcdWidth, height: lcdImageHeight)
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    state.stopSlideshow()
+                    vm.panFrame(translation: value.translation, pointsPerPixel: pointsPerPixel)
+                }
+                .onEnded { _ in vm.dragBaseOffset = nil },
+            including: vm.hasPDFPreview ? .all : .none
+        )
+    }
+
     private var lcdStatusBar: some View {
-        let s = CGFloat(state.scaleFactor)
+        let s = pointsPerPixel
         return HStack(spacing: 6 * s) {
             Text("Picture Plot")
                 .font(.system(size: 10 * s, weight: .bold, design: .monospaced))
@@ -413,7 +524,7 @@ public struct CalculatorPreviewSheet: View {
     }
 
     private var lcdSoftKeyBar: some View {
-        let s = CGFloat(state.scaleFactor)
+        let s = pointsPerPixel
         let labels = ["FILE", "PLOT", "TRACE", "ZOOM", "V-WIN", "OPTN"]
         return HStack(spacing: 2 * s) {
             ForEach(labels, id: \.self) { label in
@@ -433,7 +544,7 @@ public struct CalculatorPreviewSheet: View {
 
     private var calcAxesOverlay: some View {
         let vw = vm.effectiveViewWindow
-        let s = CGFloat(state.scaleFactor)
+        let s = pointsPerPixel
         return Canvas { context, size in
             let originX = size.width / 2.0 + CGFloat(vm.axisState.originOffsetX) * s
             let originY = size.height / 2.0 + CGFloat(vm.axisState.originOffsetY) * s
@@ -475,9 +586,9 @@ public struct CalculatorPreviewSheet: View {
     }
 
     private var pixelGridOverlay: some View {
-        let s = CGFloat(state.scaleFactor)
+        let s = pointsPerPixel
         return Canvas { context, size in
-            guard s >= 1.5 else { return }
+            guard state.scaleFactor >= 2 else { return }
             var path = Path()
             var x: CGFloat = 0
             while x <= size.width {

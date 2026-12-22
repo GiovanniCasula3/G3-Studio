@@ -14,6 +14,7 @@ public final class PDFImportState: ObservableObject {
     @Published public var estimatedTotalSlices: Int?
     @Published public var errorMessage: String?
     @Published public var isProcessing: Bool = false
+    @Published private(set) var selectedCropIndex: Int?
 
     public init?(url: URL) {
         guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { return nil }
@@ -24,6 +25,33 @@ public final class PDFImportState: ObservableObject {
 
     public var pageCount: Int { document.pageCount }
 
+    var isManualCrop: Bool { options.splitMode == .manualCrop }
+
+    var manualCropsOnPage: [CGRect] { options.manualCrops[previewPageIndex] ?? [] }
+
+    func showPage(_ index: Int) {
+        previewPageIndex = index
+        selectedCropIndex = nil
+        refreshPreview()
+    }
+
+    func addCrop(_ rect: CGRect) {
+        options.manualCrops[previewPageIndex, default: []].append(rect)
+        selectedCropIndex = manualCropsOnPage.count - 1
+        refreshSliceOutlines()
+    }
+
+    func selectCrop(at point: CGPoint) {
+        selectedCropIndex = manualCropsOnPage.lastIndex { $0.contains(point) }
+    }
+
+    func removeSelectedCrop() {
+        guard let index = selectedCropIndex, manualCropsOnPage.indices.contains(index) else { return }
+        options.manualCrops[previewPageIndex]?.remove(at: index)
+        selectedCropIndex = nil
+        refreshSliceOutlines()
+    }
+
     public func refreshPreview() {
         errorMessage = nil
         let clamped = max(0, min(document.pageCount - 1, previewPageIndex))
@@ -32,15 +60,23 @@ public final class PDFImportState: ObservableObject {
               let img = PDFSplitter.renderPage(page, targetWidth: 520) else {
             previewImage = nil
             previewSlices = []
+            estimatedTotalSlices = nil
+            errorMessage = L10n.t("This page could not be rendered.", "Impossibile visualizzare questa pagina.")
             return
         }
         previewImage = img
-        previewSlices = PDFSplitter.computeSliceRects(for: img, options: options)
+        refreshSliceOutlines()
+    }
 
+    private func refreshSliceOutlines() {
+        errorMessage = nil
+        if let img = previewImage {
+            previewSlices = PDFSplitter.computeSliceRects(for: img, options: options, pageIndex: previewPageIndex)
+        }
         if let count = PDFSplitter.estimateSlices(document: document, options: options) {
             estimatedTotalSlices = count
             // Auto-switch export target if > 30 slices since .g3b max is 30 frames per file
-            if count > 30 && options.exportTarget == .loadIntoEditor {
+            if !isManualCrop && count > 30 && options.exportTarget == .loadIntoEditor {
                 options.exportTarget = .exportChunkedG3B
             }
         } else {
@@ -54,6 +90,11 @@ public struct PDFImportSheet: View {
     @ObservedObject var vm: EditorViewModel
     @ObservedObject var state: PDFImportState
     @Environment(\.dismiss) private var dismiss
+    @GestureState private var draftCrop: CGRect?
+
+    private var exceedsEditorLimit: Bool {
+        state.isManualCrop && state.options.exportTarget == .loadIntoEditor && (state.estimatedTotalSlices ?? 0) > 30
+    }
 
     public init(vm: EditorViewModel, state: PDFImportState) {
         self.vm = vm
@@ -68,7 +109,7 @@ public struct PDFImportSheet: View {
                     .font(.title2)
                     .foregroundColor(.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("Import & Auto-Split PDF", "Importa e dividi automaticamente PDF"))
+                    Text(L10n.t("Import PDF", "Importa PDF"))
                         .font(.headline)
                     Text("\(state.url.lastPathComponent) · \(state.pageCount) \(L10n.t("pages", "pagine"))")
                         .font(.caption)
@@ -89,65 +130,27 @@ public struct PDFImportSheet: View {
             HStack(alignment: .top, spacing: 18) {
                 // Left: Visual PDF Page Preview with slice cut overlay
                 VStack(spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(white: 0.08))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12)))
+                    pagePreview
+                        .frame(width: state.isManualCrop ? 440 : 280,
+                               height: state.isManualCrop ? 500 : 340)
 
-                        if let img = state.previewImage {
-                            GeometryReader { geo in
-                                let imgW = CGFloat(img.width)
-                                let imgH = CGFloat(img.height)
-                                let scale = min((geo.size.width - 16) / imgW, (geo.size.height - 16) / imgH)
-                                let drawW = imgW * scale
-                                let drawH = imgH * scale
-
-                                ZStack(alignment: .topLeading) {
-                                    Image(decorative: img, scale: 1.0, orientation: .up)
-                                        .resizable()
-                                        .frame(width: drawW, height: drawH)
-
-                                    ForEach(Array(state.previewSlices.enumerated()), id: \.offset) { idx, rect in
-                                        let rx = rect.minX * scale
-                                        let ry = rect.minY * scale
-                                        let rw = rect.width * scale
-                                        let rh = rect.height * scale
-
-                                        ZStack(alignment: .topLeading) {
-                                            Rectangle()
-                                                .fill(Color.orange.opacity(idx % 2 == 0 ? 0.08 : 0.14))
-                                                .overlay(
-                                                    Rectangle()
-                                                        .stroke(
-                                                            Color.orange,
-                                                            style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])
-                                                        )
-                                                )
-                                            Text("\(idx + 1)")
-                                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                                .foregroundColor(.white)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.orange)
-                                                .cornerRadius(3)
-                                                .padding(3)
-                                        }
-                                        .frame(width: rw, height: rh)
-                                        .offset(x: rx, y: ry)
-                                    }
-                                }
-                                .frame(width: drawW, height: drawH)
-                                .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                            }
+                    if state.isManualCrop {
+                        Text(L10n.t(
+                            "Drag on the page to draw a crop. Click a crop to select it.",
+                            "Trascina sulla pagina per creare un ritaglio. Fai clic su un ritaglio per selezionarlo."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        Button(L10n.t("Remove selected crop", "Elimina ritaglio selezionato"), systemImage: "trash") {
+                            state.removeSelectedCrop()
                         }
+                        .disabled(state.selectedCropIndex == nil)
                     }
-                    .frame(width: 280, height: 340)
 
                     // Page stepper
                     HStack(spacing: 12) {
                         Button {
-                            state.previewPageIndex -= 1
-                            state.refreshPreview()
+                            state.showPage(state.previewPageIndex - 1)
                         } label: {
                             Image(systemName: "chevron.left")
                         }
@@ -157,8 +160,7 @@ public struct PDFImportSheet: View {
                             .font(.system(size: 12, design: .monospaced))
 
                         Button {
-                            state.previewPageIndex += 1
-                            state.refreshPreview()
+                            state.showPage(state.previewPageIndex + 1)
                         } label: {
                             Image(systemName: "chevron.right")
                         }
@@ -176,9 +178,13 @@ public struct PDFImportSheet: View {
                                 Text(L10n.t("Auto-slice 2:1 (readable)", "Auto-dividi 2:1 (leggibile)")).tag(PDFSplitMode.autoSlice2to1)
                                 Text(L10n.t("One page = one image", "1 pagina = 1 immagine")).tag(PDFSplitMode.onePerPage)
                                 Text(L10n.t("Manual grid (rows × cols)", "Griglia manuale (righe × col.)")).tag(PDFSplitMode.manualGrid)
+                                Text(L10n.t("Manual crops", "Ritagli manuali")).tag(PDFSplitMode.manualCrop)
                             }
                             .labelsHidden()
-                            .onChange(of: state.options.splitMode) { _, _ in state.refreshPreview() }
+                            .onChange(of: state.options.splitMode) { _, mode in
+                                if mode == .manualCrop { state.options.exportTarget = .loadIntoEditor }
+                                state.refreshPreview()
+                            }
 
                             if state.options.splitMode == .manualGrid {
                                 HStack(spacing: 12) {
@@ -199,7 +205,7 @@ public struct PDFImportSheet: View {
                                 .font(.caption)
                             }
 
-                            if state.options.splitMode != .onePerPage {
+                            if state.options.splitMode == .autoSlice2to1 || state.options.splitMode == .manualGrid {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(String(format: "%@: %.0f%%", L10n.t("Overlap between slices", "Sovrapposizione tra porzioni"), state.options.overlapPercent))
                                         .font(.caption)
@@ -213,23 +219,25 @@ public struct PDFImportSheet: View {
                         .padding(6)
                     }
 
-                    GroupBox(L10n.t("Options", "Opzioni")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Toggle(L10n.t("Trim white margins automatically", "Ritaglia margini bianchi in automatico"), isOn: $state.options.trimMargins)
-                                .onChange(of: state.options.trimMargins) { _, _ in state.refreshPreview() }
-                            Toggle(L10n.t("Skip blank slices", "Salta porzioni vuote"), isOn: $state.options.skipBlankSlices)
-                                .onChange(of: state.options.skipBlankSlices) { _, _ in state.refreshPreview() }
+                    if !state.isManualCrop {
+                        GroupBox(L10n.t("Options", "Opzioni")) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(L10n.t("Trim white margins automatically", "Ritaglia margini bianchi in automatico"), isOn: $state.options.trimMargins)
+                                    .onChange(of: state.options.trimMargins) { _, _ in state.refreshPreview() }
+                                Toggle(L10n.t("Skip blank slices", "Salta porzioni vuote"), isOn: $state.options.skipBlankSlices)
+                                    .onChange(of: state.options.skipBlankSlices) { _, _ in state.refreshPreview() }
 
-                            HStack {
-                                Text(L10n.t("Pages:", "Pagine:"))
-                                    .font(.caption)
-                                TextField(L10n.t("All (e.g. 1-3, 5)", "Tutte (es. 1-3, 5)"), text: $state.options.pageRangeText)
-                                    .textFieldStyle(.roundedBorder)
-                                    .onChange(of: state.options.pageRangeText) { _, _ in state.refreshPreview() }
+                                HStack {
+                                    Text(L10n.t("Pages:", "Pagine:"))
+                                        .font(.caption)
+                                    TextField(L10n.t("All (e.g. 1-3, 5)", "Tutte (es. 1-3, 5)"), text: $state.options.pageRangeText)
+                                        .textFieldStyle(.roundedBorder)
+                                        .onChange(of: state.options.pageRangeText) { _, _ in state.refreshPreview() }
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
                     }
 
                     GroupBox(L10n.t("Readability & Output", "Leggibilità e Output")) {
@@ -266,7 +274,15 @@ public struct PDFImportSheet: View {
                             .labelsHidden()
                             .pickerStyle(.radioGroup)
 
-                            if let total = state.estimatedTotalSlices, total > 30, state.options.exportTarget == .loadIntoEditor {
+                            if exceedsEditorLimit {
+                                Text(L10n.t(
+                                    "Keep up to 30 crops to review them in the editor, or choose batch export for all crops.",
+                                    "Mantieni al massimo 30 ritagli per rivederli nell’editor, oppure esportali tutti in batch."
+                                ))
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                            } else if let total = state.estimatedTotalSlices, total > 30,
+                                      state.options.exportTarget == .loadIntoEditor {
                                 Text(L10n.t(
                                     "More than 30 slices detected: only the first 30 will load into the editor. Choose Export for all slices.",
                                     "Rilevate più di 30 porzioni: nell'editor verranno caricate solo le prime 30. Scegli Esporta per salvarle tutte."
@@ -288,10 +304,13 @@ public struct PDFImportSheet: View {
                 .frame(width: 340)
             }
 
+            .disabled(state.isProcessing)
+
             // Bottom action buttons
             HStack {
                 Button(L10n.cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(state.isProcessing)
 
                 Spacer()
 
@@ -314,10 +333,98 @@ public struct PDFImportSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(state.isProcessing || state.estimatedTotalSlices == nil || state.estimatedTotalSlices == 0)
+                .disabled(state.isProcessing || (state.estimatedTotalSlices ?? 0) == 0 || exceedsEditorLimit)
             }
         }
         .padding(20)
-        .frame(width: 670)
+        .frame(width: state.isManualCrop ? 835 : 670)
+        .interactiveDismissDisabled(state.isProcessing)
+    }
+
+    private var pagePreview: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(white: 0.08))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12)))
+
+            if let image = state.previewImage {
+                GeometryReader { geo in
+                    let scale = min((geo.size.width - 16) / CGFloat(image.width),
+                                    (geo.size.height - 16) / CGFloat(image.height))
+                    let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+
+                    ZStack(alignment: .topLeading) {
+                        Image(decorative: image, scale: 1.0, orientation: .up)
+                            .interpolation(.high)
+                            .resizable()
+                            .frame(width: size.width, height: size.height)
+
+                        ForEach(Array(state.previewSlices.enumerated()), id: \.offset) { index, rect in
+                            cropOutline(number: index + 1, selected: state.isManualCrop && state.selectedCropIndex == index)
+                                .frame(width: rect.width * scale, height: rect.height * scale)
+                                .offset(x: rect.minX * scale, y: rect.minY * scale)
+                                .allowsHitTesting(false)
+                        }
+
+                        if state.isManualCrop {
+                            if let draftCrop {
+                                Rectangle()
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                                    .frame(width: draftCrop.width * size.width, height: draftCrop.height * size.height)
+                                    .offset(x: draftCrop.minX * size.width, y: draftCrop.minY * size.height)
+                                    .allowsHitTesting(false)
+                            }
+
+                            Rectangle()
+                                .fill(.clear)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 4)
+                                        .updating($draftCrop) { value, draft, _ in
+                                            draft = cropRect(for: value, in: size)
+                                        }
+                                        .onEnded { value in
+                                            let rect = cropRect(for: value, in: size)
+                                            guard rect.width * size.width >= 4, rect.height * size.height >= 4 else { return }
+                                            state.addCrop(rect)
+                                        }
+                                )
+                                .onTapGesture { location in
+                                    state.selectCrop(at: CGPoint(x: location.x / size.width, y: location.y / size.height))
+                                }
+                                .accessibilityLabel(L10n.t("Draw crops on the PDF page", "Disegna i ritagli sulla pagina PDF"))
+                        }
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
+            }
+        }
+    }
+
+    private func cropRect(for drag: DragGesture.Value, in size: CGSize) -> CGRect {
+        let clampedX = min(max(drag.location.x, 0), size.width)
+        let clampedY = min(max(drag.location.y, 0), size.height)
+        let x = min(max(drag.startLocation.x, 0), size.width)
+        let y = min(max(drag.startLocation.y, 0), size.height)
+        return CGRect(x: min(x, clampedX) / size.width, y: min(y, clampedY) / size.height,
+                      width: abs(clampedX - x) / size.width, height: abs(clampedY - y) / size.height)
+    }
+
+    private func cropOutline(number: Int, selected: Bool) -> some View {
+        let color = selected ? Color.accentColor : .orange
+        return Rectangle()
+            .fill(color.opacity(0.13))
+            .overlay(Rectangle().strokeBorder(color, style: StrokeStyle(lineWidth: selected ? 2 : 1.5, dash: selected ? [] : [5, 3])))
+            .overlay(alignment: .topLeading) {
+                Text("\(number)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(color, in: RoundedRectangle(cornerRadius: 3))
+                    .padding(3)
+            }
     }
 }

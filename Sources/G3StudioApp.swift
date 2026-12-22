@@ -160,7 +160,7 @@ struct G3StudioApp: App {
                 Divider()
 
                 Button(L10n.resetEdits) { vm.resetAdjustments() }
-                    .disabled(vm.transform == .identity)
+                    .disabled(!vm.canResetAdjustments)
             }
 
             CommandMenu(L10n.tools) {

@@ -6,6 +6,7 @@ public enum PDFSplitMode: String, CaseIterable, Identifiable, Sendable {
     case autoSlice2to1
     case onePerPage
     case manualGrid
+    case manualCrop
 
     public var id: String { rawValue }
 }
@@ -25,6 +26,8 @@ public struct PDFSplitOptions: Equatable, Sendable {
     public var skipBlankSlices: Bool = true
     public var gridRows: Int = 2
     public var gridCols: Int = 1
+    /// Per-page rectangles in normalized, top-down coordinates, in the order drawn.
+    public var manualCrops: [Int: [CGRect]] = [:]
     public var pageRangeText: String = ""        // empty = all pages
     public var exportTarget: PDFExportTarget = .loadIntoEditor
     public var enhancement: ImageEnhancementMode = .crispDocument
@@ -39,6 +42,25 @@ public struct PDFRenderedSlice: @unchecked Sendable {
     public let sliceIndex: Int  // 0-based within page
     public let totalSlicesOnPage: Int
     public let image: CGImage
+    fileprivate let cropRect: CGRect
+    fileprivate let pagePixelSize: CGSize
+}
+
+actor PDFSlicePreviewRenderer {
+    static let pixelScale = 6
+
+    private let document: PDFDocument
+    private let slices: [PDFRenderedSlice]
+
+    init(document: PDFDocument, slices: [PDFRenderedSlice]) {
+        self.document = document
+        self.slices = slices
+    }
+
+    func render(at index: Int) -> CGImage? {
+        guard !Task.isCancelled, slices.indices.contains(index) else { return nil }
+        return PDFSplitter.renderPreview(of: slices[index], in: document, pixelScale: Self.pixelScale)
+    }
 }
 
 public enum PDFSplitterError: LocalizedError {
@@ -56,7 +78,7 @@ public enum PDFSplitterError: LocalizedError {
         case .invalidPageRange:
             return L10n.t("Invalid page range (e.g. 1-3, 5).", "Intervallo pagine non valido (es. 1-3, 5).")
         case .noSlicesGenerated:
-            return L10n.t("No non-blank images were generated from the PDF.", "Nessuna immagine valida generata dal PDF.")
+            return L10n.t("No images were generated from the PDF.", "Nessuna immagine valida generata dal PDF.")
         }
     }
 }
@@ -111,27 +133,31 @@ public enum PDFSplitter {
         let w = max(1, Int((bounds.width * scale).rounded()))
         let h = max(1, Int((bounds.height * scale).rounded()))
 
+        guard let ctx = makeWhiteBitmap(width: w, height: h) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        drawPage(page, bounds: bounds, in: ctx)
+        return ctx.makeImage()
+    }
+
+    private static func makeWhiteBitmap(width: Int, height: Int) -> CGContext? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
-                  data: nil,
-                  width: w,
-                  height: h,
-                  bitsPerComponent: 8,
-                  bytesPerRow: w * 4,
+                  data: nil, width: width, height: height,
+                  bitsPerComponent: 8, bytesPerRow: width * 4,
                   space: colorSpace,
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               )
         else { return nil }
 
-        ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         ctx.interpolationQuality = .high
-        ctx.saveGState()
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: -bounds.origin.x, y: -bounds.origin.y)
+        return ctx
+    }
+
+    private static func drawPage(_ page: PDFPage, bounds: CGRect, in ctx: CGContext) {
+        ctx.translateBy(x: -bounds.minX, y: -bounds.minY)
         page.draw(with: .mediaBox, to: ctx)
-        ctx.restoreGState()
-        return ctx.makeImage()
     }
 
     /// Detects the bounding box of non-white content inside a rendered page image (top-down coordinates).
@@ -184,19 +210,19 @@ public enum PDFSplitter {
     }
 
     /// Computes slice rectangles (in top-down pixel coordinates of `image`) for a given PDF page image.
-    public static func computeSliceRects(for image: CGImage, options: PDFSplitOptions) -> [CGRect] {
-        let baseRect: CGRect
-        if options.trimMargins {
-            baseRect = contentBoundingRect(in: image)
-        } else {
-            baseRect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        }
-
-        guard baseRect.width > 0, baseRect.height > 0 else {
-            return [CGRect(x: 0, y: 0, width: image.width, height: image.height)]
-        }
+    public static func computeSliceRects(
+        for image: CGImage, options: PDFSplitOptions, pageIndex: Int = 0
+    ) -> [CGRect] {
+        let pageSize = CGSize(width: image.width, height: image.height)
+        let fullPage = CGRect(origin: .zero, size: pageSize)
+        let baseRect = options.trimMargins && options.splitMode != .manualCrop
+            ? contentBoundingRect(in: image)
+            : fullPage
 
         switch options.splitMode {
+        case .manualCrop:
+            return manualCropRects(options.manualCrops[pageIndex] ?? [], in: pageSize)
+
         case .onePerPage:
             return [baseRect]
 
@@ -258,6 +284,16 @@ public enum PDFSplitter {
         }
     }
 
+    private static func manualCropRects(_ regions: [CGRect], in pageSize: CGSize) -> [CGRect] {
+        let unitPage = CGRect(x: 0, y: 0, width: 1, height: 1)
+        return regions.compactMap { region in
+            let crop = region.standardized.intersection(unitPage)
+            guard !crop.isEmpty, crop.width.isFinite, crop.height.isFinite else { return nil }
+            return CGRect(x: crop.minX * pageSize.width, y: crop.minY * pageSize.height,
+                          width: crop.width * pageSize.width, height: crop.height * pageSize.height)
+        }
+    }
+
     /// Checks whether a cropped image is essentially blank white.
     public static func isMostlyBlank(_ image: CGImage, whiteThreshold: UInt8 = 248, minInkRatio: Double = 0.0015) -> Bool {
         let w = min(192, image.width)
@@ -287,23 +323,45 @@ public enum PDFSplitter {
     public static func normalizeSliceToCasioFrame(_ slice: CGImage) -> CGImage? {
         let outW = G3FormatEncoder.width * 2  // 768×384 crisp source for editor
         let outH = G3FormatEncoder.height * 2
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(
-                  data: nil, width: outW, height: outH, bitsPerComponent: 8, bytesPerRow: outW * 4,
-                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              )
-        else { return nil }
+        guard let ctx = makeWhiteBitmap(width: outW, height: outH) else { return nil }
+        let drawRect = fittedRect(
+            for: CGSize(width: slice.width, height: slice.height),
+            in: CGSize(width: outW, height: outH)
+        )
+        ctx.draw(slice, in: drawRect)
+        return ctx.makeImage()
+    }
 
-        ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
-        ctx.interpolationQuality = .high
+    private static func fittedRect(for size: CGSize, in frame: CGSize) -> CGRect {
+        let scale = min(frame.width / size.width, frame.height / size.height)
+        let width = size.width * scale
+        let height = size.height * scale
+        return CGRect(x: (frame.width - width) / 2, y: (frame.height - height) / 2,
+                      width: width, height: height)
+    }
 
-        let scale = min(CGFloat(outW) / CGFloat(slice.width), CGFloat(outH) / CGFloat(slice.height))
-        let drawW = CGFloat(slice.width) * scale
-        let drawH = CGFloat(slice.height) * scale
-        let drawX = (CGFloat(outW) - drawW) / 2.0
-        let drawY = (CGFloat(outH) - drawH) / 2.0
-        ctx.draw(slice, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+    /// Draws the selected slice from the PDF into an editor preview bitmap.
+    static func renderPreview(of slice: PDFRenderedSlice, in document: PDFDocument, pixelScale: Int) -> CGImage? {
+        guard let page = document.page(at: slice.pageIndex) else { return nil }
+        return renderCrop(slice.cropRect, pageSize: slice.pagePixelSize, of: page, pixelScale: pixelScale)
+    }
+
+    private static func renderCrop(_ crop: CGRect, pageSize: CGSize, of page: PDFPage, pixelScale: Int) -> CGImage? {
+        let width = G3FormatEncoder.width * pixelScale
+        let height = G3FormatEncoder.height * pixelScale
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 0, bounds.height > 0,
+              let ctx = makeWhiteBitmap(width: width, height: height) else { return nil }
+
+        let drawRect = fittedRect(for: crop.size, in: CGSize(width: width, height: height))
+        let cropScale = drawRect.width / crop.width
+        let pageScale = cropScale * pageSize.width / bounds.width
+
+        ctx.clip(to: drawRect)
+        ctx.translateBy(x: drawRect.minX - crop.minX * cropScale,
+                        y: drawRect.minY - (pageSize.height - crop.maxY) * cropScale)
+        ctx.scaleBy(x: pageScale, y: pageScale)
+        drawPage(page, bounds: bounds, in: ctx)
         return ctx.makeImage()
     }
 
@@ -311,7 +369,7 @@ public enum PDFSplitter {
     public static func split(document: PDFDocument, options: PDFSplitOptions) throws -> [PDFRenderedSlice] {
         let pageCount = document.pageCount
         guard pageCount > 0 else { throw PDFSplitterError.emptyPDF }
-        guard let pageIndices = parsePageRange(options.pageRangeText, pageCount: pageCount) else {
+        guard let pageIndices = selectedPages(document: document, options: options) else {
             throw PDFSplitterError.invalidPageRange
         }
 
@@ -319,25 +377,38 @@ public enum PDFSplitter {
         var results: [PDFRenderedSlice] = []
 
         for pageIdx in pageIndices {
-            guard let page = document.page(at: pageIdx),
-                  let rendered = renderPage(page, targetWidth: targetW) else { continue }
-            let rects = computeSliceRects(for: rendered, options: options)
-            var pageSlices: [CGImage] = []
-            for rect in rects {
-                let clamped = rect.intersection(CGRect(x: 0, y: 0, width: rendered.width, height: rendered.height)).integral
-                guard clamped.width >= 4, clamped.height >= 4,
-                      let cropped = rendered.cropping(to: clamped) else { continue }
-                if options.skipBlankSlices && isMostlyBlank(cropped) { continue }
-                if let normalized = normalizeSliceToCasioFrame(cropped) {
-                    pageSlices.append(normalized)
+            guard let page = document.page(at: pageIdx) else { continue }
+            let pageSize: CGSize
+            let pageSlices: [(image: CGImage, cropRect: CGRect)]
+
+            if options.splitMode == .manualCrop {
+                pageSize = page.bounds(for: .mediaBox).size
+                pageSlices = manualCropRects(options.manualCrops[pageIdx] ?? [], in: pageSize).compactMap { crop in
+                    guard let image = renderCrop(crop, pageSize: pageSize, of: page, pixelScale: 2) else { return nil }
+                    return (image, crop)
+                }
+            } else {
+                guard let rendered = renderPage(page, targetWidth: targetW) else { continue }
+                pageSize = CGSize(width: rendered.width, height: rendered.height)
+                let rects = computeSliceRects(for: rendered, options: options)
+                pageSlices = rects.compactMap { rect in
+                    let clamped = rect.intersection(CGRect(origin: .zero, size: pageSize)).integral
+                    guard clamped.width >= 4, clamped.height >= 4,
+                          let cropped = rendered.cropping(to: clamped),
+                          !options.skipBlankSlices || !isMostlyBlank(cropped),
+                          let normalized = normalizeSliceToCasioFrame(cropped) else { return nil }
+                    return (normalized, clamped)
                 }
             }
-            for (i, img) in pageSlices.enumerated() {
+
+            for (i, slice) in pageSlices.enumerated() {
                 results.append(PDFRenderedSlice(
                     pageIndex: pageIdx,
                     sliceIndex: i,
                     totalSlicesOnPage: pageSlices.count,
-                    image: img
+                    image: slice.image,
+                    cropRect: slice.cropRect,
+                    pagePixelSize: pageSize
                 ))
             }
         }
@@ -348,12 +419,27 @@ public enum PDFSplitter {
         return results
     }
 
+    private static func selectedPages(document: PDFDocument, options: PDFSplitOptions) -> [Int]? {
+        if options.splitMode == .manualCrop {
+            return options.manualCrops.keys.filter { (0..<document.pageCount).contains($0) }.sorted()
+        }
+        return parsePageRange(options.pageRangeText, pageCount: document.pageCount)
+    }
+
     /// Counts total estimated slices across selected pages without allocating full final frames.
     public static func estimateSlices(document: PDFDocument, options: PDFSplitOptions) -> Int? {
         guard document.pageCount > 0,
-              let pageIndices = parsePageRange(options.pageRangeText, pageCount: document.pageCount) else {
+              let pageIndices = selectedPages(document: document, options: options) else {
             return nil
         }
+        if options.splitMode == .manualCrop {
+            return pageIndices.reduce(0) { count, pageIdx in
+                guard let size = document.page(at: pageIdx)?.bounds(for: .mediaBox).size,
+                      size.width > 0, size.height > 0 else { return count }
+                return count + manualCropRects(options.manualCrops[pageIdx] ?? [], in: size).count
+            }
+        }
+
         var total = 0
         for pageIdx in pageIndices {
             guard let page = document.page(at: pageIdx),

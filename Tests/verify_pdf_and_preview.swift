@@ -36,6 +36,19 @@ func makeSyntheticPDF(pageCount: Int, width: CGFloat = 595, height: CGFloat = 84
     return PDFDocument(data: data as Data)!
 }
 
+func grayscalePixels(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
+    var pixels = [UInt8](repeating: 255, count: width * height)
+    pixels.withUnsafeMutableBytes { bytes in
+        let ctx = CGContext(data: bytes.baseAddress, width: width, height: height,
+                            bitsPerComponent: 8, bytesPerRow: width,
+                            space: CGColorSpaceCreateDeviceGray(),
+                            bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    return pixels
+}
+
 @main
 struct VerifyPDFAndPreview {
     static func main() throws {
@@ -67,11 +80,46 @@ struct VerifyPDFAndPreview {
         let gridSlices = try PDFSplitter.split(document: pdf, options: opts)
         assertTrue(gridSlices.count == 4, "1 page × (2×2) grid should produce 4 slices")
 
+        print("   Checking explicit crops on multiple pages...")
+        opts.splitMode = .manualCrop
+        opts.manualCrops = [
+            1: [CGRect(x: 0.2, y: 0.07, width: 0.52, height: 0.19)],
+            0: [
+                CGRect(x: 0.12, y: 0.4, width: 0.63, height: 0.14),
+                CGRect(x: 0, y: 0, width: 0.04, height: 0.03)
+            ]
+        ]
+        let manualSlices = try PDFSplitter.split(document: pdf, options: opts)
+        assertTrue(PDFSplitter.estimateSlices(document: pdf, options: opts) == 3, "All drawn crops count")
+        assertTrue(manualSlices.map(\.pageIndex) == [0, 0, 1], "Crops span the pages selected by drawing")
+        assertTrue(manualSlices.map(\.sliceIndex) == [0, 1, 0], "Crops retain drawing order within each page")
+        let manualImages = manualSlices.map { grayscalePixels($0.image, width: 96, height: 48) }
+        assertTrue(manualImages[0].contains { $0 < 200 } && manualImages[1].allSatisfy { $0 == 255 },
+                   "Manual crops preserve both the chosen content and an explicitly selected blank area")
+
+        print("   Checking that the HD preview matches each export crop...")
+        for slice in slices + gridSlices + manualSlices {
+            let hd = PDFSplitter.renderPreview(of: slice, in: pdf, pixelScale: PDFSlicePreviewRenderer.pixelScale)!
+            assertTrue(hd.width == 2304 && hd.height == 1152, "PDF preview is 2304×1152")
+            let reference = grayscalePixels(slice.image, width: 96, height: 48)
+            let preview = grayscalePixels(hd, width: 96, height: 48)
+            let error = zip(reference, preview).map { abs(Int($0) - Int($1)) }.reduce(0, +)
+            assertTrue(Double(error) / Double(reference.count) < 5, "PDF preview preserves crop and orientation")
+        }
+        assertTrue(CasioImageRenderer.previewPixelScale(width: 1470, displayScale: 2) == 8,
+                   "Canvas rendering follows the backing resolution")
+        assertTrue(CasioImageRenderer.previewPixelScale(width: 384, displayScale: 1) == 1,
+                   "Standard-resolution canvas avoids rendering extra pixels")
+
         print("4. Testing RGB565 preview round-trip quantization & dithering...")
         let rendered = CasioImageRenderer.render(image: slices[0].image, transform: .identity, pixelScale: 1)!
         for dither in RGB565DitherMode.allCases {
             let preview = G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: dither)!
             assertTrue(preview.width == 384 && preview.height == 192, "Preview image 384×192 for \(dither)")
+            let g3p = try G3FormatEncoder.encodeG3P(image: rendered, ditherMode: dither)
+            let decoded = try G3FormatDecoder.decode(data: g3p).frames[0]
+            assertTrue(preview.dataProvider?.data == decoded.dataProvider?.data,
+                       "G3P decoded pixels match the LCD preview for \(dither)")
         }
 
         print("5. Testing readability presets (Crisp Doc & High-Contrast B&W)...")
@@ -82,7 +130,8 @@ struct VerifyPDFAndPreview {
             assertTrue(enhanced.width == 384 && enhanced.height == 192, "Enhanced render 384×192 for \(preset)")
             let encoded = try G3FormatEncoder.encodeG3P(image: enhanced, ditherMode: .atkinson)
             let dec = try G3FormatDecoder.decode(data: encoded)
-            assertTrue(dec.frames.count == 1, "Round-trip preset \(preset) + Atkinson")
+            assertTrue(dec.frames.count == 1 && dec.width == 384 && dec.height == 192,
+                       "Round-trip preset \(preset) + Atkinson stays at calculator resolution")
         }
 
         // Verify encoding those slices into a real .g3b file works seamlessly

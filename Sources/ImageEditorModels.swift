@@ -298,8 +298,13 @@ public enum CasioImageRenderer {
         return min(Double(canvasWidth) / Double(rot.width), Double(canvasHeight) / Double(rot.height))
     }
 
-    /// Renders an image with the user's transform onto the exact calculator canvas
-    /// (scale 1 = 384×192, scale 2 = 768×384 retina preview).
+    static func previewPixelScale(width: CGFloat, displayScale: CGFloat) -> Int {
+        let scale = (width * displayScale / CGFloat(canvasWidth)).rounded(.up)
+        return Int(min(8, max(1, scale)))
+    }
+
+    /// Renders an image with the user's transform onto the exact calculator canvas.
+    /// A scale of 1 produces a 384×192 image for the encoder and LCD simulation.
     public static func render(
         image: CGImage,
         transform: ImageTransformState,
@@ -352,10 +357,11 @@ public enum CasioImageRenderer {
         return applyEnhancement(to: baseImage, mode: transform.enhancement)
     }
 
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
     /// Applies readability presets tuned for 384×192 calculator LCDs (especially PDFs & formulas).
     public static func applyEnhancement(to image: CGImage, mode: ImageEnhancementMode) -> CGImage? {
         guard mode != .original else { return image }
-        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
         var ciImage = CIImage(cgImage: image)
 
         switch mode {
