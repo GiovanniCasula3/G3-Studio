@@ -1,0 +1,29 @@
+# Build artifacts
+build/
+.build/
+.swiftpm/
+DerivedData/
+*.app
+*.dmg
+*.zip
+*.dSYM
+
+# Xcode user state
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Externally copied icons / proprietary assets (never commit)
+Resources/*.icns
+*.g3p
+*.g3b

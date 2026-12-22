@@ -1,0 +1,88 @@
+import CoreGraphics
+import Foundation
+import PDFKit
+
+func assertTrue(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+func makeSyntheticPDF(pageCount: Int, width: CGFloat = 595, height: CGFloat = 842) -> PDFDocument {
+    let data = NSMutableData()
+    var mediaBox = CGRect(x: 0, y: 0, width: width, height: height)
+    guard let consumer = CGDataConsumer(data: data as CFMutableData),
+          let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+        fatalError("Cannot create PDF context")
+    }
+    for p in 0..<pageCount {
+        ctx.beginPDFPage(nil)
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(mediaBox)
+        // Draw dark horizontal bands simulating lines of formulas with outer margins
+        let bandColor: CGColor = (p % 2 == 0)
+            ? CGColor(red: 0.1, green: 0.2, blue: 0.6, alpha: 1)
+            : CGColor(red: 0.6, green: 0.1, blue: 0.1, alpha: 1)
+        ctx.setFillColor(bandColor)
+        var y: CGFloat = 60
+        while y < height - 60 {
+            ctx.fill(CGRect(x: 50, y: y, width: width - 100, height: 18))
+            y += 70
+        }
+        ctx.endPDFPage()
+    }
+    ctx.closePDF()
+    return PDFDocument(data: data as Data)!
+}
+
+@main
+struct VerifyPDFAndPreview {
+    static func main() throws {
+        print("1. Testing parsePageRange...")
+        assertTrue(PDFSplitter.parsePageRange("", pageCount: 5) == [0, 1, 2, 3, 4], "empty range")
+        assertTrue(PDFSplitter.parsePageRange("1-3, 5", pageCount: 6) == [0, 1, 2, 4], "1-3, 5")
+        assertTrue(PDFSplitter.parsePageRange("2, 4-10", pageCount: 5) == [1, 3, 4], "clamped range")
+        assertTrue(PDFSplitter.parsePageRange("abc", pageCount: 5) == nil, "invalid range")
+        print("   PASS: parsePageRange.")
+
+        print("2. Testing synthetic A4 PDF auto-slice (2:1 readable)...")
+        let pdf = makeSyntheticPDF(pageCount: 2)
+        var opts = PDFSplitOptions()
+        opts.splitMode = .autoSlice2to1
+        opts.overlapPercent = 10
+        opts.trimMargins = true
+        opts.skipBlankSlices = true
+
+        let slices = try PDFSplitter.split(document: pdf, options: opts)
+        print("   Generated \(slices.count) slices from 2 A4 pages (trimmed margins + 10% overlap).")
+        assertTrue(slices.count >= 4, "2 A4 pages should auto-slice into at least 4 readable 2:1 strips")
+        assertTrue(slices[0].image.width == 768 && slices[0].image.height == 384, "Normalized slice is 768×384")
+
+        print("3. Testing manual grid split (2×2 per page)...")
+        opts.splitMode = .manualGrid
+        opts.gridRows = 2
+        opts.gridCols = 2
+        opts.pageRangeText = "1"
+        let gridSlices = try PDFSplitter.split(document: pdf, options: opts)
+        assertTrue(gridSlices.count == 4, "1 page × (2×2) grid should produce 4 slices")
+
+        print("4. Testing RGB565 preview round-trip quantization...")
+        let rendered = CasioImageRenderer.render(image: slices[0].image, transform: .identity, pixelScale: 1)!
+        let preview = G3FormatEncoder.makeRGB565PreviewImage(from: rendered)!
+        assertTrue(preview.width == 384 && preview.height == 192, "Preview image is 384×192")
+
+        // Verify encoding those slices into a real .g3b file works seamlessly
+        var renderedFrames: [CGImage] = []
+        for s in slices {
+            if let r = CasioImageRenderer.render(image: s.image, transform: .identity, pixelScale: 1) {
+                renderedFrames.append(r)
+            }
+        }
+        let g3b = try G3FormatEncoder.encodeG3B(images: renderedFrames, startTime: 0, stepTime: 1)
+        let decoded = try G3FormatDecoder.decode(data: g3b)
+        assertTrue(decoded.frames.count == renderedFrames.count, "Decoded PDF G3B frame count matches")
+        print("   PASS: PDF slices -> G3B (\(g3b.count) bytes, \(decoded.frames.count) frames) verified.")
+        print("ALL PDF & CALCULATOR PREVIEW TESTS PASSED.")
+    }
+}
