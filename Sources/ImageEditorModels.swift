@@ -15,7 +15,7 @@ public enum L10n {
     }
 
     // Menus & titles
-    public static var appName: String { "CASIO Picture Conversion Engine" }
+    public static var appName: String { "G3 Studio" }
     public static var file: String { t("File", "File") }
     public static var open: String { t("Open…", "Apri…") }
     public static var save: String { t("Save", "Salva") }
@@ -27,7 +27,7 @@ public enum L10n {
     public static var tools: String { t("Tools", "Strumenti") }
     public static var help: String { t("Help", "Aiuto") }
     public static var preferences: String { t("Preferences…", "Impostazioni…") }
-    public static var about: String { t("About CASIO Picture Conversion Engine", "Informazioni su CASIO Picture Conversion Engine") }
+    public static var about: String { t("About G3 Studio", "Informazioni su G3 Studio") }
 
     // Toolbar actions
     public static var adjustWidth: String { t("Adjust to width", "Adatta alla larghezza") }
@@ -83,7 +83,33 @@ public enum L10n {
     public static var prefsStepValue: String { t("Step", "Passo") }
 }
 
-// MARK: - Transform & Axis Models
+// MARK: - Transform, Enhancement & Axis Models
+
+public enum ImageEnhancementMode: String, CaseIterable, Identifiable, Sendable {
+    case original
+    case crispDocument
+    case highContrastBW
+
+    public var id: String { rawValue }
+
+    public var localizedName: String {
+        switch self {
+        case .original: return L10n.t("Original", "Originale")
+        case .crispDocument: return L10n.t("Crisp Doc", "Documento nitido")
+        case .highContrastBW: return L10n.t("High-Contrast B&W", "Testo B/N")
+        }
+    }
+}
+
+public extension RGB565DitherMode {
+    var localizedName: String {
+        switch self {
+        case .none: return L10n.t("None", "Nessuno")
+        case .floydSteinberg: return "Floyd-Steinberg"
+        case .atkinson: return "Atkinson"
+        }
+    }
+}
 
 public struct ImageTransformState: Equatable, Sendable {
     public var offsetX: Double = 0.0   // in calculator pixels (384×192 space)
@@ -93,6 +119,8 @@ public struct ImageTransformState: Equatable, Sendable {
     public var freeRotationDegrees: Double = 0.0 // -90...+90
     public var flipH: Bool = false
     public var flipV: Bool = false
+    public var enhancement: ImageEnhancementMode = .original
+    public var dither: RGB565DitherMode = .none
 
     public var totalRotationDegrees: Double {
         Double(rotation90Steps) * 90.0 + freeRotationDegrees
@@ -320,7 +348,71 @@ public enum CasioImageRenderer {
             height: CGFloat(image.height)
         )
         ctx.draw(image, in: drawRect)
-        return ctx.makeImage()
+        guard let baseImage = ctx.makeImage() else { return nil }
+        return applyEnhancement(to: baseImage, mode: transform.enhancement)
+    }
+
+    /// Applies readability presets tuned for 384×192 calculator LCDs (especially PDFs & formulas).
+    public static func applyEnhancement(to image: CGImage, mode: ImageEnhancementMode) -> CGImage? {
+        guard mode != .original else { return image }
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        var ciImage = CIImage(cgImage: image)
+
+        switch mode {
+        case .original:
+            return image
+
+        case .crispDocument:
+            // High-contrast grayscale + unsharp mask for razor-sharp small formulas & text
+            if let mono = CIFilter(name: "CIColorControls", parameters: [
+                kCIInputImageKey: ciImage,
+                kCIInputSaturationKey: 0.0,
+                kCIInputContrastKey: 1.55,
+                kCIInputBrightnessKey: 0.06
+            ])?.outputImage {
+                ciImage = mono
+            }
+            if let sharp = CIFilter(name: "CISharpenLuminance", parameters: [
+                kCIInputImageKey: ciImage,
+                kCIInputSharpnessKey: 0.75
+            ])?.outputImage {
+                ciImage = sharp
+            }
+            return ciContext.createCGImage(ciImage, from: ciImage.extent) ?? image
+
+        case .highContrastBW:
+            // Crisp black-and-white threshold (great for scanned notes / dense math PDFs)
+            let w = image.width
+            let h = image.height
+            let bpr = w * 4
+            var rgba = [UInt8](repeating: 255, count: bpr * h)
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else { return image }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+            // Compute mean luminance for adaptive threshold biased slightly bright so thin strokes stay crisp
+            var sumLum: Double = 0
+            let total = w * h
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                sumLum += 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
+            }
+            let mean = sumLum / Double(max(1, total))
+            let threshold = min(215.0, max(120.0, mean * 0.86))
+
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                let lum = 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
+                let v: UInt8 = lum < threshold ? 0 : 255
+                rgba[i] = v
+                rgba[i + 1] = v
+                rgba[i + 2] = v
+                rgba[i + 3] = 255
+            }
+            return ctx.makeImage() ?? image
+        }
     }
 
     /// Loads a CGImage from disk, applying EXIF orientation automatically via ImageIO.

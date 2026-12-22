@@ -67,10 +67,23 @@ struct VerifyPDFAndPreview {
         let gridSlices = try PDFSplitter.split(document: pdf, options: opts)
         assertTrue(gridSlices.count == 4, "1 page × (2×2) grid should produce 4 slices")
 
-        print("4. Testing RGB565 preview round-trip quantization...")
+        print("4. Testing RGB565 preview round-trip quantization & dithering...")
         let rendered = CasioImageRenderer.render(image: slices[0].image, transform: .identity, pixelScale: 1)!
-        let preview = G3FormatEncoder.makeRGB565PreviewImage(from: rendered)!
-        assertTrue(preview.width == 384 && preview.height == 192, "Preview image is 384×192")
+        for dither in RGB565DitherMode.allCases {
+            let preview = G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: dither)!
+            assertTrue(preview.width == 384 && preview.height == 192, "Preview image 384×192 for \(dither)")
+        }
+
+        print("5. Testing readability presets (Crisp Doc & High-Contrast B&W)...")
+        for preset in ImageEnhancementMode.allCases {
+            var xf = ImageTransformState.identity
+            xf.enhancement = preset
+            let enhanced = CasioImageRenderer.render(image: slices[0].image, transform: xf, pixelScale: 1)!
+            assertTrue(enhanced.width == 384 && enhanced.height == 192, "Enhanced render 384×192 for \(preset)")
+            let encoded = try G3FormatEncoder.encodeG3P(image: enhanced, ditherMode: .atkinson)
+            let dec = try G3FormatDecoder.decode(data: encoded)
+            assertTrue(dec.frames.count == 1, "Round-trip preset \(preset) + Atkinson")
+        }
 
         // Verify encoding those slices into a real .g3b file works seamlessly
         var renderedFrames: [CGImage] = []

@@ -2,22 +2,30 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="$ROOT/build/CASIO Picture Conversion Engine.app"
+APP_DIR="$ROOT/build/G3 Studio.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
 
-rm -rf "$APP_DIR"
+rm -rf "$APP_DIR" "$ROOT/build/CASIO Picture Conversion Engine.app"
 mkdir -p "$MACOS" "$RESOURCES"
 
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
 
-ORIG_RES="/Applications/CASIO/CASIO Picture Conversion Engine.app/Contents/Resources"
-for icns in pg_convert.icns pg_file_single.icns pg_file_multi.icns; do
-    if [[ -f "$ORIG_RES/$icns" ]]; then
-        cp "$ORIG_RES/$icns" "$RESOURCES/$icns"
+# Regenerate original icons if missing
+if [[ ! -f "$RESOURCES/G3Studio.icns" ]]; then
+    if [[ ! -f "$ROOT/Resources/G3Studio.icns" || ! -f "$ROOT/Resources/g3p_doc.icns" || ! -f "$ROOT/Resources/g3b_doc.icns" ]]; then
+        echo "Generating original G3 Studio icons..."
+        swiftc -target arm64-apple-macosx14.0 -O \
+            -framework AppKit -framework CoreGraphics -framework ImageIO -framework Foundation \
+            "$ROOT/Scripts/generate_icons.swift" -o "$ROOT/build/gen_icons"
+        "$ROOT/build/gen_icons" "$ROOT/Resources"
+        rm -f "$ROOT/build/gen_icons" "$ROOT/Resources/G3Studio_preview.png"
     fi
-done
+    cp "$ROOT/Resources/G3Studio.icns" "$RESOURCES/G3Studio.icns"
+    cp "$ROOT/Resources/g3p_doc.icns" "$RESOURCES/g3p_doc.icns"
+    cp "$ROOT/Resources/g3b_doc.icns" "$RESOURCES/g3b_doc.icns"
+fi
 
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 
@@ -43,11 +51,10 @@ swiftc \
     "$ROOT/Sources/CalculatorPreviewView.swift" \
     "$ROOT/Sources/PDFImportSheet.swift" \
     "$ROOT/Sources/MainContentView.swift" \
-    "$ROOT/Sources/CasioPCEApp.swift" \
-    -o "$MACOS/CASIO Picture Conversion Engine"
+    "$ROOT/Sources/G3StudioApp.swift" \
+    -o "$MACOS/G3 Studio"
 
-# Ad-hoc sign so macOS Silicon runs cleanly without Gatekeeper complaint
 codesign --force --deep --sign - "$APP_DIR"
 
 echo "Built: $APP_DIR"
-file "$MACOS/CASIO Picture Conversion Engine"
+file "$MACOS/G3 Studio"

@@ -232,8 +232,32 @@ public struct PDFImportSheet: View {
                         .padding(6)
                     }
 
-                    GroupBox(L10n.t("Output", "Output")) {
-                        VStack(alignment: .leading, spacing: 6) {
+                    GroupBox(L10n.t("Readability & Output", "Leggibilità e Output")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Text(L10n.t("Preset:", "Preset:"))
+                                    .font(.caption)
+                                Picker("", selection: $state.options.enhancement) {
+                                    ForEach(ImageEnhancementMode.allCases) { mode in
+                                        Text(mode.localizedName).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                            }
+
+                            HStack(spacing: 10) {
+                                Text(L10n.t("Dither:", "Dither:"))
+                                    .font(.caption)
+                                Picker("", selection: $state.options.dither) {
+                                    ForEach(RGB565DitherMode.allCases) { mode in
+                                        Text(mode.localizedName).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                            }
+
+                            Divider()
+
                             Picker("", selection: $state.options.exportTarget) {
                                 Text(L10n.t("Load into editor (up to 30)", "Carica nell'editor (max 30)")).tag(PDFExportTarget.loadIntoEditor)
                                 Text(L10n.t("Export separate .g3p files", "Esporta file .g3p separati")).tag(PDFExportTarget.exportSeparateG3P)

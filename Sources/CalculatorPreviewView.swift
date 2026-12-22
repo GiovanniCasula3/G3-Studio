@@ -74,9 +74,9 @@ public final class CalculatorPreviewState: ObservableObject {
             }
             let size: Int?
             if rendered.count == 1 {
-                size = try? G3FormatEncoder.encodeG3P(image: rendered[0], viewWindow: vw).count
+                size = try? G3FormatEncoder.encodeG3P(image: rendered[0], viewWindow: vw, ditherMode: isG3 ? .none : xform.dither).count
             } else if rendered.count >= 2 && rendered.count <= 30 {
-                size = try? G3FormatEncoder.encodeG3B(images: rendered, viewWindow: vw, startTime: st, stepTime: step).count
+                size = try? G3FormatEncoder.encodeG3B(images: rendered, viewWindow: vw, startTime: st, stepTime: step, ditherMode: isG3 ? .none : xform.dither).count
             } else {
                 size = nil
             }
@@ -178,6 +178,43 @@ public struct CalculatorPreviewSheet: View {
                 .controlSize(.small)
             }
 
+            // Filter & Dithering controls right inside Calculator Preview!
+            if !isG3Preview {
+                HStack(spacing: 14) {
+                    HStack(spacing: 6) {
+                        Text(L10n.t("Preset:", "Preset:"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Picker("", selection: $vm.transform.enhancement) {
+                            ForEach(ImageEnhancementMode.allCases) { mode in
+                                Text(mode.localizedName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 145)
+                        .onChange(of: vm.transform.enhancement) { _, _ in
+                            state.computeEstimatedSize(vm: vm)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(L10n.t("Dither:", "Dither:"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Picker("", selection: $vm.transform.dither) {
+                            ForEach(RGB565DitherMode.allCases) { mode in
+                                Text(mode.localizedName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                        .onChange(of: vm.transform.dither) { _, _ in
+                            state.computeEstimatedSize(vm: vm)
+                        }
+                    }
+                }
+            }
+
             // Display options bar
             HStack(spacing: 16) {
                 Picker("", selection: $state.model) {
@@ -270,7 +307,10 @@ public struct CalculatorPreviewSheet: View {
                            transform: isG3Preview ? .identity : vm.transform,
                            pixelScale: 1
                        ),
-                       let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(from: rendered) {
+                       let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(
+                           from: rendered,
+                           ditherMode: isG3Preview ? .none : vm.transform.dither
+                       ) {
                         Image(decorative: rgb565, scale: 1.0, orientation: .up)
                             .interpolation(.none)
                             .resizable()

@@ -245,17 +245,26 @@ public enum G3Math {
     }
 }
 
+public enum RGB565DitherMode: String, CaseIterable, Identifiable, Sendable {
+    case none
+    case floydSteinberg
+    case atkinson
+
+    public var id: String { rawValue }
+}
+
 public enum G3FormatEncoder {
     public static let width = 384
     public static let height = 192
     public static let rawRGB565Size = width * height * 2 // 147,456 bytes (0x24000)
 
-    /// Encodes a single 384×192 image as a CASIO `.g3p` file.
+    /// Encodes a single 384×192 image as a G3P file.
     public static func encodeG3P(
         image: CGImage,
-        viewWindow: G3ViewWindow = .default
+        viewWindow: G3ViewWindow = .default,
+        ditherMode: RGB565DitherMode = .none
     ) throws -> Data {
-        let rgb565 = try makeRGB565BottomUp(from: image)
+        let rgb565 = try makeRGB565BottomUp(from: image, ditherMode: ditherMode)
         let compressed = try compressZlib(rgb565)
         let header = makeG3PHeader(compressedLength: compressed.count)
         let vwin = makeVWindowTrailer(viewWindow: viewWindow)
@@ -269,12 +278,13 @@ public enum G3FormatEncoder {
         return data
     }
 
-    /// Encodes 2..30 images as a CASIO `.g3b` multi-picture / animation file.
+    /// Encodes 2..30 images as a G3B multi-picture / animation file.
     public static func encodeG3B(
         images: [CGImage],
         viewWindow: G3ViewWindow = .default,
         startTime: Double = 0.0,
-        stepTime: Double = 1.0
+        stepTime: Double = 1.0,
+        ditherMode: RGB565DitherMode = .none
     ) throws -> Data {
         guard images.count >= 2 && images.count <= 30 else {
             throw G3FormatError.invalidFrameCount(images.count)
@@ -285,7 +295,7 @@ public enum G3FormatEncoder {
         var totalCompressedBytes = 0
 
         for image in images {
-            let rgb565 = try makeRGB565BottomUp(from: image)
+            let rgb565 = try makeRGB565BottomUp(from: image, ditherMode: ditherMode)
             let compressed = try compressZlib(rgb565)
             compressedFrames.append(compressed)
             totalCompressedBytes += compressed.count
@@ -305,8 +315,12 @@ public enum G3FormatEncoder {
         return data
     }
 
-    /// Converts a CGImage to CASIO's 384×192 16-bit big-endian RGB565 bottom-up pixel stream.
-    public static func makeRGB565BottomUp(from image: CGImage) throws -> Data {
+    /// Converts a CGImage to a 384×192 16-bit big-endian RGB565 bottom-up pixel stream
+    /// with optional error-diffusion dithering (Floyd-Steinberg or Atkinson).
+    public static func makeRGB565BottomUp(
+        from image: CGImage,
+        ditherMode: RGB565DitherMode = .none
+    ) throws -> Data {
         let bytesPerRow = width * 4
         var rgba = [UInt8](repeating: 255, count: bytesPerRow * height)
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -323,36 +337,109 @@ public enum G3FormatEncoder {
             throw G3FormatError.bitmapCreationFailed
         }
 
-        // Fill with white background (matches Casio Picture Plot for transparent sources)
+        // Fill with white background (matches Picture Plot display for transparent sources)
         ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        // CASIO's macOS SaveG3P/SaveG3B reads standard bottom-up BMP rows directly:
-        // row 0 = bottom of image (y = height - 1 in top-down CGContext buffer).
+        // Standard bottom-up scanlines: row 0 = bottom of image (y = height - 1 in top-down buffer).
         var out = [UInt8](repeating: 0, count: rawRGB565Size)
-        var dstIdx = 0
-        for y in stride(from: height - 1, through: 0, by: -1) {
-            let rowStart = y * bytesPerRow
+
+        if ditherMode == .none {
+            var dstIdx = 0
+            for y in stride(from: height - 1, through: 0, by: -1) {
+                let rowStart = y * bytesPerRow
+                for x in 0..<width {
+                    let p = rowStart + x * 4
+                    let r = UInt16(rgba[p] >> 3)
+                    let g = UInt16(rgba[p + 1] >> 2)
+                    let b = UInt16(rgba[p + 2] >> 3)
+                    let rgb565 = (r << 11) | (g << 5) | b
+                    out[dstIdx] = UInt8((rgb565 >> 8) & 0xFF)
+                    out[dstIdx + 1] = UInt8(rgb565 & 0xFF)
+                    dstIdx += 2
+                }
+            }
+            return Data(out)
+        }
+
+        // Error-diffusion dithering in top-down visual order, written into bottom-up RGB565 buffer.
+        var work = [Float](repeating: 0, count: width * height * 3)
+        for y in 0..<height {
+            let row = y * bytesPerRow
+            let wRow = y * width * 3
             for x in 0..<width {
-                let p = rowStart + x * 4
-                let r = UInt16(rgba[p] >> 3)
-                let g = UInt16(rgba[p + 1] >> 2)
-                let b = UInt16(rgba[p + 2] >> 3)
-                let rgb565 = (r << 11) | (g << 5) | b
+                let p = row + x * 4
+                let wp = wRow + x * 3
+                work[wp] = Float(rgba[p])
+                work[wp + 1] = Float(rgba[p + 1])
+                work[wp + 2] = Float(rgba[p + 2])
+            }
+        }
+
+        func distribute(_ x: Int, _ y: Int, _ er: Float, _ eg: Float, _ eb: Float, _ weight: Float) {
+            guard x >= 0 && x < width && y >= 0 && y < height else { return }
+            let idx = (y * width + x) * 3
+            work[idx] += er * weight
+            work[idx + 1] += eg * weight
+            work[idx + 2] += eb * weight
+        }
+
+        for y in 0..<height {
+            let dstRow = (height - 1 - y) * width * 2
+            for x in 0..<width {
+                let wp = (y * width + x) * 3
+                let oldR = max(0, min(255, work[wp]))
+                let oldG = max(0, min(255, work[wp + 1]))
+                let oldB = max(0, min(255, work[wp + 2]))
+
+                let r5 = UInt16(max(0, min(31, Int((oldR * 31.0 / 255.0).rounded()))))
+                let g6 = UInt16(max(0, min(63, Int((oldG * 63.0 / 255.0).rounded()))))
+                let b5 = UInt16(max(0, min(31, Int((oldB * 31.0 / 255.0).rounded()))))
+
+                let newR = Float((r5 << 3) | (r5 >> 2))
+                let newG = Float((g6 << 2) | (g6 >> 4))
+                let newB = Float((b5 << 3) | (b5 >> 2))
+
+                let er = oldR - newR
+                let eg = oldG - newG
+                let eb = oldB - newB
+
+                switch ditherMode {
+                case .floydSteinberg:
+                    distribute(x + 1, y, er, eg, eb, 7.0 / 16.0)
+                    distribute(x - 1, y + 1, er, eg, eb, 3.0 / 16.0)
+                    distribute(x, y + 1, er, eg, eb, 5.0 / 16.0)
+                    distribute(x + 1, y + 1, er, eg, eb, 1.0 / 16.0)
+                case .atkinson:
+                    let w: Float = 1.0 / 8.0
+                    distribute(x + 1, y, er, eg, eb, w)
+                    distribute(x + 2, y, er, eg, eb, w)
+                    distribute(x - 1, y + 1, er, eg, eb, w)
+                    distribute(x, y + 1, er, eg, eb, w)
+                    distribute(x + 1, y + 1, er, eg, eb, w)
+                    distribute(x, y + 2, er, eg, eb, w)
+                case .none:
+                    break
+                }
+
+                let rgb565 = (r5 << 11) | (g6 << 5) | b5
+                let dstIdx = dstRow + x * 2
                 out[dstIdx] = UInt8((rgb565 >> 8) & 0xFF)
                 out[dstIdx + 1] = UInt8(rgb565 & 0xFF)
-                dstIdx += 2
             }
         }
         return Data(out)
     }
 
     /// Returns a 384×192 CGImage showing the exact 16-bit RGB565 quantized pixels
-    /// as they will appear on the Casio fx-CG10/20/50 LCD.
-    public static func makeRGB565PreviewImage(from image: CGImage) -> CGImage? {
-        guard let raw = try? makeRGB565BottomUp(from: image) else { return nil }
+    /// as they will appear on the fx-CG10/20/50 LCD.
+    public static func makeRGB565PreviewImage(
+        from image: CGImage,
+        ditherMode: RGB565DitherMode = .none
+    ) -> CGImage? {
+        guard let raw = try? makeRGB565BottomUp(from: image, ditherMode: ditherMode) else { return nil }
         return try? G3FormatDecoder.makeCGImageFromRGB565BottomUp(raw, width: width, height: height)
     }
 

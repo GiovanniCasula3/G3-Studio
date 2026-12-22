@@ -226,7 +226,10 @@ public final class EditorViewModel: ObservableObject {
                         self.selectedFrameIndex = 0
                         self.thumbnailPage = 0
                         self.mode = .stillImages([url])
-                        self.transform = .identity
+                        var initialXform = ImageTransformState.identity
+                        initialXform.enhancement = opts.enhancement
+                        initialXform.dither = opts.dither
+                        self.transform = initialXform
                         self.undoStack.removeAll()
                         self.redoStack.removeAll()
                         self.hasExtractedFrames = false
@@ -267,11 +270,18 @@ public final class EditorViewModel: ObservableObject {
 
                 if opts.exportTarget == .exportSeparateG3P {
                     let digits = max(2, String(slices.count).count)
+                    var pdfXform = ImageTransformState.identity
+                    pdfXform.enhancement = opts.enhancement
+                    pdfXform.dither = opts.dither
                     for (idx, slice) in slices.enumerated() {
-                        guard let rendered = CasioImageRenderer.render(image: slice.image, transform: .identity, pixelScale: 1) else {
+                        guard let rendered = CasioImageRenderer.render(image: slice.image, transform: pdfXform, pixelScale: 1) else {
                             continue
                         }
-                        let data = try G3FormatEncoder.encodeG3P(image: rendered, viewWindow: viewWindow)
+                        let data = try G3FormatEncoder.encodeG3P(
+                            image: rendered,
+                            viewWindow: viewWindow,
+                            ditherMode: opts.dither
+                        )
                         let fileName = String(format: "%@_%0*d.g3p", baseName, digits, idx + 1)
                         try data.write(to: folderURL.appendingPathComponent(fileName), options: .atomic)
                         writtenCount += 1
@@ -280,27 +290,35 @@ public final class EditorViewModel: ObservableObject {
                 } else {
                     // Chunk into .g3b packs of max 30 frames each (Casio limit)
                     let chunkSize = 30
+                    var pdfXform = ImageTransformState.identity
+                    pdfXform.enhancement = opts.enhancement
+                    pdfXform.dither = opts.dither
                     var part = 1
                     var offset = 0
                     while offset < slices.count {
                         let end = min(slices.count, offset + chunkSize)
                         var renderedChunk: [CGImage] = []
                         for s in slices[offset..<end] {
-                            if let r = CasioImageRenderer.render(image: s.image, transform: .identity, pixelScale: 1) {
+                            if let r = CasioImageRenderer.render(image: s.image, transform: pdfXform, pixelScale: 1) {
                                 renderedChunk.append(r)
                             }
                         }
                         let data: Data
                         let ext: String
                         if renderedChunk.count == 1 {
-                            data = try G3FormatEncoder.encodeG3P(image: renderedChunk[0], viewWindow: viewWindow)
+                            data = try G3FormatEncoder.encodeG3P(
+                                image: renderedChunk[0],
+                                viewWindow: viewWindow,
+                                ditherMode: opts.dither
+                            )
                             ext = "g3p"
                         } else {
                             data = try G3FormatEncoder.encodeG3B(
                                 images: renderedChunk,
                                 viewWindow: viewWindow,
                                 startTime: startTime,
-                                stepTime: stepTime
+                                stepTime: stepTime,
+                                ditherMode: opts.dither
                             )
                             ext = "g3b"
                         }
@@ -879,12 +897,14 @@ public final class EditorViewModel: ObservableObject {
                         images: renderedFrames,
                         viewWindow: viewWindow,
                         startTime: startTime,
-                        stepTime: stepTime
+                        stepTime: stepTime,
+                        ditherMode: xform.dither
                     )
                 } else {
                     data = try G3FormatEncoder.encodeG3P(
                         image: renderedFrames[0],
-                        viewWindow: viewWindow
+                        viewWindow: viewWindow,
+                        ditherMode: xform.dither
                     )
                 }
 

@@ -2,19 +2,19 @@
 import PackageDescription
 
 let package = Package(
-    name: "CasioPictureConversionEngine",
+    name: "G3Studio",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .executable(
-            name: "CasioPictureConversionEngine",
-            targets: ["CasioPictureConversionEngine"]
+            name: "G3Studio",
+            targets: ["G3Studio"]
         )
     ],
     targets: [
         .executableTarget(
-            name: "CasioPictureConversionEngine",
+            name: "G3Studio",
             path: "Sources",
             linkerSettings: [
                 .linkedLibrary("z"),

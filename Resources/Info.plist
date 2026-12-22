@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>CASIO Picture Conversion Engine</string>
+	<string>G3 Studio</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -14,9 +14,9 @@
 				<string>g3p</string>
 			</array>
 			<key>CFBundleTypeIconFile</key>
-			<string>pg_file_single.icns</string>
+			<string>g3p_doc.icns</string>
 			<key>CFBundleTypeName</key>
-			<string>CASIO Calculator Picture File</string>
+			<string>G3 Picture File</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 		</dict>
@@ -26,23 +26,23 @@
 				<string>g3b</string>
 			</array>
 			<key>CFBundleTypeIconFile</key>
-			<string>pg_file_multi.icns</string>
+			<string>g3b_doc.icns</string>
 			<key>CFBundleTypeName</key>
-			<string>CASIO Calculator Multi-Picture File</string>
+			<string>G3 Multi-Picture File</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
-	<string>CASIO Picture Conversion Engine</string>
+	<string>G3 Studio</string>
 	<key>CFBundleIconFile</key>
-	<string>pg_convert.icns</string>
+	<string>G3Studio.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.casio.PictureConversionEngine.native</string>
+	<string>dev.giovannicasula.G3Studio</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>CASIO Picture Conversion Engine</string>
+	<string>G3 Studio</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

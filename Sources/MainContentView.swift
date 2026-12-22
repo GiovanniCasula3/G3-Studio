@@ -386,7 +386,10 @@ public struct MainContentView: View {
                                    transform: isG3Preview ? .identity : vm.transform,
                                    pixelScale: 1
                                ),
-                               let quant = G3FormatEncoder.makeRGB565PreviewImage(from: rendered1x) {
+                               let quant = G3FormatEncoder.makeRGB565PreviewImage(
+                                   from: rendered1x,
+                                   ditherMode: isG3Preview ? .none : vm.transform.dither
+                               ) {
                                 Image(decorative: quant, scale: 1.0, orientation: .up)
                                     .interpolation(.none)
                                     .resizable()
@@ -557,24 +560,53 @@ public struct MainContentView: View {
 
     private var bottomActionBar: some View {
         HStack(spacing: 12) {
-            // Left: View Window quick summary
+            // Left: View Window + Filter/Dither quick pickers
             if vm.hasEditableMedia || isG3Preview {
-                Button {
-                    vm.isShowingViewWindowSheet = true
-                } label: {
-                    let vw = vm.effectiveViewWindow
-                    Label(
-                        String(format: "X:[%.2g, %.2g]  Y:[%.2g, %.2g]", vw.xMin, vw.xMax, vw.yMin, vw.yMax),
-                        systemImage: "function"
-                    )
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.white.opacity(0.75))
+                HStack(spacing: 8) {
+                    Button {
+                        vm.isShowingViewWindowSheet = true
+                    } label: {
+                        let vw = vm.effectiveViewWindow
+                        Label(
+                            String(format: "X:[%.2g,%.2g] Y:[%.2g,%.2g]", vw.xMin, vw.xMax, vw.yMin, vw.yMax),
+                            systemImage: "function"
+                        )
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.06))
+                    .cornerRadius(6)
+
+                    if !isG3Preview && vm.currentSourceImage != nil {
+                        Picker("", selection: $vm.transform.enhancement) {
+                            ForEach(ImageEnhancementMode.allCases) { mode in
+                                Text(mode.localizedName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 122)
+                        .help(L10n.t("Readability preset (ideal for PDFs & formulas)", "Preset leggibilità (ideale per PDF e formule)"))
+
+                        Picker("", selection: $vm.transform.dither) {
+                            ForEach(RGB565DitherMode.allCases) { mode in
+                                Text(mode.localizedName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 116)
+                        .help(L10n.t("RGB565 dithering mode", "Algoritmo dithering RGB565"))
+                        .onChange(of: vm.transform.dither) { _, newMode in
+                            if newMode != .none {
+                                vm.isShowingRGB565Inline = true
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.06))
-                .cornerRadius(6)
             }
 
             Spacer()
@@ -1357,20 +1389,20 @@ private struct AboutSheet: View {
                 .resizable()
                 .frame(width: 72, height: 72)
 
-            Text("CASIO Picture Conversion Engine")
+            Text("G3 Studio")
                 .font(.headline)
 
             Text(L10n.t("Native Apple Silicon Edition (arm64)", "Edizione Nativa Apple Silicon (arm64)"))
                 .font(.subheadline)
                 .foregroundColor(.accentColor)
 
-            Text("v2.0.0 · Swift / SwiftUI / AVFoundation / zlib")
+            Text("v2.0.0 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
             Text(L10n.t(
-                "Converts JPEG, PNG, GIF, BMP, TIFF, HEIC images and MP4/MOV videos into 384×192 RGB565 .g3p / .g3b files compatible with CASIO fx-CG10 / fx-CG20 / fx-CG50 calculators.",
-                "Converte immagini JPEG, PNG, GIF, BMP, TIFF, HEIC e video MP4/MOV in file .g3p / .g3b 384×192 RGB565 compatibili con calcolatrici CASIO fx-CG10 / fx-CG20 / fx-CG50."
+                "Unofficial open-source tool compatible with CASIO fx-CG10 / fx-CG20 / fx-CG50 calculators. Converts images, videos, and PDFs into 384×192 RGB565 .g3p / .g3b files. Not affiliated with Casio Computer Co., Ltd.",
+                "Strumento open-source non ufficiale compatibile con calcolatrici CASIO fx-CG10 / fx-CG20 / fx-CG50. Converte immagini, video e PDF in file .g3p / .g3b 384×192 RGB565. Non affiliato a Casio Computer Co., Ltd."
             ))
             .font(.caption)
             .multilineTextAlignment(.center)

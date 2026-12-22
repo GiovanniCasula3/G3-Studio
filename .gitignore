@@ -23,7 +23,8 @@ xcuserdata/
 .LSOverride
 ._*
 
-# Externally copied icons / proprietary assets (never commit)
-Resources/*.icns
+# Foreign/legacy assets (never commit)
+Resources/pg_*.icns
+Resources/*_preview.png
 *.g3p
 *.g3b

@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct CasioPictureConversionEngineApp: App {
+struct G3StudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var vm = EditorViewModel()
 

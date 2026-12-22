@@ -27,6 +27,8 @@ public struct PDFSplitOptions: Equatable, Sendable {
     public var gridCols: Int = 1
     public var pageRangeText: String = ""        // empty = all pages
     public var exportTarget: PDFExportTarget = .loadIntoEditor
+    public var enhancement: ImageEnhancementMode = .crispDocument
+    public var dither: RGB565DitherMode = .none
     public var renderScale: Double = 2.0         // 2x of 384px base width = 768px crisp sampling
 
     public init() {}
