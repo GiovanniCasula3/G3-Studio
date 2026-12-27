@@ -45,7 +45,8 @@ public struct MainContentView: View {
                     fileSize: size,
                     viewWindow: vw,
                     startTime: st,
-                    stepTime: step
+                    stepTime: step,
+                    onEditInDeck: { vm.editCurrentG3InDeck() }
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
@@ -140,6 +141,12 @@ public struct MainContentView: View {
         }
         .sheet(isPresented: $vm.isShowingSendToCalculatorSheet) {
             SendToCalculatorSheet(vm: vm, usb: vm.usbManager)
+        }
+        .sheet(isPresented: $vm.isShowingTextNoteSheet) {
+            TextNoteGeneratorSheet(vm: vm, state: vm.textNoteState)
+        }
+        .sheet(isPresented: $vm.isShowingBatchSheet) {
+            BatchConverterSheet(vm: vm, state: vm.batchState)
         }
         .sheet(
             isPresented: Binding(
@@ -328,6 +335,18 @@ public struct MainContentView: View {
             ) {
                 vm.pushUndoSnapshot()
                 vm.transform.invertColors.toggle()
+            }
+
+            CasioToolButton(
+                icon: "slider.horizontal.3",
+                tooltip: L10n.adjustments,
+                isActive: vm.transform.hasManualToneAdjustments,
+                isEnabled: vm.currentSourceImage != nil && !isG3Preview
+            ) {
+                vm.isShowingAdjustmentsPopover.toggle()
+            }
+            .popover(isPresented: $vm.isShowingAdjustmentsPopover, arrowEdge: .leading) {
+                ToneAdjustmentsPopover(vm: vm)
             }
 
             Spacer()
@@ -1244,6 +1263,7 @@ private struct G3MetadataBanner: View {
     let viewWindow: G3ViewWindow?
     let startTime: Double?
     let stepTime: Double?
+    var onEditInDeck: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 14) {
@@ -1275,6 +1295,17 @@ private struct G3MetadataBanner: View {
             Text(L10n.t("Read-only preview", "Anteprima sola lettura"))
                 .font(.system(size: 11))
                 .foregroundColor(.white.opacity(0.45))
+
+            if let onEditInDeck {
+                Button {
+                    onEditInDeck()
+                } label: {
+                    Label(L10n.editInDeck, systemImage: "pencil.and.outline")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
         }
         .foregroundColor(.white.opacity(0.88))
         .padding(.horizontal, 12)
@@ -1529,7 +1560,7 @@ private struct AboutSheet: View {
                 .font(.subheadline)
                 .foregroundColor(.accentColor)
 
-            Text("v2.1.0 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
+            Text("v2.2.0 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
@@ -1588,5 +1619,86 @@ private struct ScrollWheelCaptureView: NSViewRepresentable {
         override func scrollWheel(with event: NSEvent) {
             onScroll?(event.scrollingDeltaY)
         }
+    }
+}
+
+// MARK: - Manual Tone Adjustments Popover
+
+private struct ToneAdjustmentsPopover: View {
+    @ObservedObject var vm: EditorViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.t("Image Adjustments", "Regolazioni immagine"))
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(L10n.t("Contrast", "Contrasto")).font(.caption)
+                    Spacer()
+                    Text(String(format: "%.2f×", vm.transform.contrast))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $vm.transform.contrast, in: 0.5...2.5, step: 0.05)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(L10n.t("Brightness", "Luminosità")).font(.caption)
+                    Spacer()
+                    Text(String(format: "%+.2f", vm.transform.brightness))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $vm.transform.brightness, in: -0.5...0.5, step: 0.02)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(L10n.t("Sharpness", "Nitidezza")).font(.caption)
+                    Spacer()
+                    Text(String(format: "%.2f", vm.transform.sharpness))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $vm.transform.sharpness, in: 0.0...2.0, step: 0.05)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(L10n.t("B&W Threshold", "Soglia B/N")).font(.caption)
+                    Spacer()
+                    Text(String(format: "%.0f%%", vm.transform.bwThreshold * 100.0))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $vm.transform.bwThreshold, in: 0.15...0.90, step: 0.01)
+                if vm.transform.enhancement != .highContrastBW {
+                    Text(L10n.t(
+                        "Applies when preset is High-Contrast B&W.",
+                        "Attivo quando il preset è Testo B/N."
+                    ))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Button(L10n.t("Reset Tone", "Reimposta")) {
+                    vm.pushUndoSnapshot()
+                    vm.transform.contrast = 1.0
+                    vm.transform.brightness = 0.0
+                    vm.transform.sharpness = 0.0
+                    vm.transform.bwThreshold = 0.55
+                }
+                .controlSize(.small)
+                Spacer()
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
     }
 }

@@ -17,6 +17,8 @@ public final class CalculatorPreviewState: ObservableObject {
     @Published public var showPixelGrid: Bool = false
     @Published var simulateLCD: Bool = true
     @Published public var showAxes: Bool = false
+    @Published public var showBeforeAfter: Bool = false
+    @Published public var splitPosition: Double = 0.5
     @Published public var scaleFactor: Double = 1
     @Published public var isPlayingSlideshow: Bool = false
     @Published public var estimatedSizeBytes: Int?
@@ -293,6 +295,9 @@ public struct CalculatorPreviewSheet: View {
 
                     Toggle(L10n.invertColors, isOn: $vm.transform.invertColors)
                         .font(.caption)
+
+                    Toggle(L10n.beforeAfter, isOn: $state.showBeforeAfter)
+                        .font(.caption)
                 }
             }
 
@@ -468,6 +473,18 @@ public struct CalculatorPreviewSheet: View {
             return rendered
         }
 
+        let beforeImage: CGImage? = (state.showBeforeAfter && !isG3Preview)
+            ? source.flatMap { image in
+                var neutral = transform
+                neutral.enhancement = .original
+                neutral.invertColors = false
+                neutral.contrast = 1.0
+                neutral.brightness = 0.0
+                neutral.sharpness = 0.0
+                return CasioImageRenderer.render(image: image, transform: neutral, pixelScale: max(1, pixelScale))
+            }
+            : nil
+
         return ZStack {
             Color.white
             if let preview {
@@ -477,6 +494,37 @@ public struct CalculatorPreviewSheet: View {
             } else {
                 Text(L10n.t("No Image", "Nessuna immagine"))
                     .foregroundColor(.gray)
+            }
+
+            // Before / After split overlay (left = unquantized original, right = RGB565 calculator output)
+            if state.showBeforeAfter, let beforeImage {
+                let splitX = lcdWidth * CGFloat(state.splitPosition)
+                Image(decorative: beforeImage, scale: CGFloat(max(1, pixelScale)), orientation: .up)
+                    .interpolation(.high)
+                    .resizable()
+                    .frame(width: lcdWidth, height: lcdImageHeight)
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: max(0, splitX), height: lcdImageHeight)
+                    }
+                    .allowsHitTesting(false)
+
+                Rectangle()
+                    .fill(Color.orange)
+                    .frame(width: 2, height: lcdImageHeight)
+                    .position(x: splitX, y: lcdImageHeight / 2)
+                    .allowsHitTesting(false)
+
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                    .position(x: splitX, y: lcdImageHeight / 2)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                state.splitPosition = max(0.05, min(0.95, Double(value.location.x / lcdWidth)))
+                            }
+                    )
             }
 
             if state.showAxes {

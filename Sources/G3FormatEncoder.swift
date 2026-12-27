@@ -245,10 +245,11 @@ public enum G3Math {
     }
 }
 
-public enum RGB565DitherMode: String, CaseIterable, Identifiable, Sendable {
+public enum RGB565DitherMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case none
     case floydSteinberg
     case atkinson
+    case bayer4x4
 
     public var id: String { rawValue }
 }
@@ -364,6 +365,37 @@ public enum G3FormatEncoder {
             return Data(out)
         }
 
+        if ditherMode == .bayer4x4 {
+            // Standard 4×4 ordered Bayer threshold matrix (0..15 / 16 - 0.5)
+            // Flicker-free for .g3b animations and compresses well with zlib.
+            let bayer: [[Float]] = [
+                [ 0,  8,  2, 10],
+                [12,  4, 14,  6],
+                [ 3, 11,  1,  9],
+                [15,  7, 13,  5]
+            ]
+            var dstIdx = 0
+            for y in stride(from: height - 1, through: 0, by: -1) {
+                let rowStart = y * bytesPerRow
+                let matRow = bayer[(height - 1 - y) & 3]
+                for x in 0..<width {
+                    let p = rowStart + x * 4
+                    let bias = (matRow[x & 3] / 16.0) - 0.5
+                    let r = max(0, min(255, Float(rgba[p]) + bias * 8.0))
+                    let g = max(0, min(255, Float(rgba[p + 1]) + bias * 4.0))
+                    let b = max(0, min(255, Float(rgba[p + 2]) + bias * 8.0))
+                    let r5 = UInt16(max(0, min(31, Int((r * 31.0 / 255.0).rounded()))))
+                    let g6 = UInt16(max(0, min(63, Int((g * 63.0 / 255.0).rounded()))))
+                    let b5 = UInt16(max(0, min(31, Int((b * 31.0 / 255.0).rounded()))))
+                    let rgb565 = (r5 << 11) | (g6 << 5) | b5
+                    out[dstIdx] = UInt8((rgb565 >> 8) & 0xFF)
+                    out[dstIdx + 1] = UInt8(rgb565 & 0xFF)
+                    dstIdx += 2
+                }
+            }
+            return Data(out)
+        }
+
         // Error-diffusion dithering in top-down visual order, written into bottom-up RGB565 buffer.
         var work = [Float](repeating: 0, count: width * height * 3)
         for y in 0..<height {
@@ -420,7 +452,7 @@ public enum G3FormatEncoder {
                     distribute(x, y + 1, er, eg, eb, w)
                     distribute(x + 1, y + 1, er, eg, eb, w)
                     distribute(x, y + 2, er, eg, eb, w)
-                case .none:
+                case .none, .bayer4x4:
                     break
                 }
 

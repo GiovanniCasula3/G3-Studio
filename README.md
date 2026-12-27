@@ -1,23 +1,25 @@
 # G3 Studio
 
-A native macOS (`arm64`) SwiftUI/AppKit tool for converting images, videos, and PDF documents into **`384×192` RGB565 `.g3p` and `.g3b`** files compatible with CASIO fx-CG10 / fx-CG20 / fx-CG50 graphing calculators.
+A native macOS (`arm64`) SwiftUI/AppKit tool and companion CLI (`g3conv`) for converting images, videos, PDF documents, and formula cards into **`384×192` RGB565 `.g3p` and `.g3b`** files compatible with CASIO fx-CG10 / fx-CG20 / fx-CG50 graphing calculators.
 
 > **Disclaimer:** G3 Studio is an **independent, unofficial open-source project** created for file-format interoperability. It is not affiliated with, endorsed by, or sponsored by Casio Computer Co., Ltd. All source code and icons in this repository are original.
 
 ## Features
 
 - **Native Apple Silicon (`arm64`)** — Built with Swift, SwiftUI, AppKit, AVFoundation, CoreGraphics, CoreImage, PDFKit, and zlib (no Rosetta, no legacy QTKit).
-- **`.g3p` & `.g3b` Encoder / Decoder** — Outputs `384×192` 16-bit big-endian RGB565 (bottom-up scanlines, zlib-compressed) with `View Window` and `PGTime` BCD metadata trailers. Also opens existing `.g3p`/`.g3b` files in read-only preview mode.
-- **RGB565 Dithering & Color Invert** — Choose between **None** (exact truncation), **Floyd-Steinberg** (smooth photo gradients), and **Atkinson** (crisp diagrams and text), plus a one-click **Invert colors** toggle for dark-mode formulas and slides.
-- **Document & Formula Readability Presets** — Built-in **Original**, **Crisp Doc** (high-contrast grayscale + sharpening), and **High-Contrast B&W** (adaptive threshold) presets tuned for `384×192` LCD readability.
-- **Direct USB Calculator Export (`⇧⌘E`)** — Automatically detects mounted `fx-CG` / removable USB volumes, saves `.g3p`/`.g3b` directly to the calculator (root or subfolder), and offers optional safe eject.
-- **Clipboard & PNG Export** — Paste screenshots directly with **`⌘V`**, copy the quantized `384×192` RGB565 preview with **`⌘C`**, or export single/multi-frame PNG sequences (`⇧⌘P`).
-- **Multi-Frame Deck Studio** — Per-frame framing (zoom/pan/rotation/flip/undo-redo) across images, video frames, and PDF slices, with **Move ←/→**, **Duplicate**, **Delete**, **Add images…**, and **Apply framing to all** controls (plus thumbnail context menus).
-- **Calculator LCD Preview (`⌘P`)** — Opens at 1× with one screen pixel per exported pixel, with an HD comparison for PDFs. Simulates `fx-CG50` / `fx-CG20` bezels with exact 16-bit RGB565 quantization, live preset/dithering switching, optional Picture Plot UI, coordinate axes, 384×192 LCD pixel grid, slideshow playback, and real-time compressed file size estimate. Includes an inline `RGB565 LIVE` toggle directly on the canvas.
-- **PDF Auto-Splitter (`⇧⌘I`)** — Powered by `PDFKit`. Automatically slices tall PDF pages into readable `2:1` strips (configurable overlap `0–25%`, automatic white margin trimming, blank slice skipping, page ranges), manual `rows × cols` grid mode, freehand rectangular crops, or one image per page. Draw crops on each page in **Manual crops**, then **Load Slices** to review them in the calculator preview. Each PDF frame keeps its own framing, adjustable in the editor or in the calculator preview. Load into the editor (≤30 slices) or batch-export as separate `.g3p` files or chunked `.g3b` packs (≤30 frames each).
+- **`.g3p` & `.g3b` Encoder, Decoder & Editing** — Outputs `384×192` 16-bit big-endian RGB565 (bottom-up scanlines, zlib-compressed) with `View Window` and `PGTime` BCD metadata trailers. Open existing `.g3p`/`.g3b` files in read-only preview mode or click **Edit in Deck** to modify, reorder, filter, and re-export them.
+- **RGB565 Dithering** — **None** (exact truncation), **Floyd-Steinberg** (smooth gradients), **Atkinson** (crisp diagrams/text), and **Bayer 4×4** (ordered, flicker-free for `.g3b` animations and better compression).
+- **Readability Presets & Manual Tone Controls** — **Original**, **Crisp Doc**, and **High-Contrast B&W**, plus **Invert colors** and fine sliders for **Contrast**, **Brightness**, **Sharpness**, and **B&W Threshold**.
+- **Calculator LCD Preview (`⌘P`) with Before/After Split** — Simulates `fx-CG50` / `fx-CG20` bezels at 1×/2×/3× (plus HD comparison for PDFs), draggable **Before / After** split slider, Picture Plot UI, coordinate axes, 384×192 LCD grid, slideshow playback, and live compressed file size estimate.
+- **PDF Auto-Splitter (`⇧⌘I`)** — Powered by `PDFKit`. Auto-slices tall PDF pages into readable `2:1` strips (overlap `0–25%`, auto-trim margins, skip blank slices, page ranges), manual `rows × cols` grid mode, freehand rectangular crops, or one image per page. Load into the editor (≤30 slices) or batch-export as `.g3p` files or chunked `.g3b` packs (≤30 frames each).
+- **Quick Text / Formula Card Generator (`⇧⌘T`)** — Type notes or formulas with a built-in Unicode math symbol strip (`∫ ∑ √ π ∞ ≤ ≥ ≠ ≈ Δ θ λ ∂ → α β γ`), light/dark theme, font size/bold/mono controls, automatic pagination up to 30 slides, and live RGB565 preview.
+- **Batch Converter (`⇧⌘B`)** — Queue entire folders of images and multiple PDFs and convert them all in one pass into `.g3p` files or chunked `.g3b` packs.
+- **Portable Projects (`.g3proj`)** — Save and reopen complete editing sessions (`⌥⌘S`) with embedded PNG frames, per-frame transforms, tone sliders, axes, and View Window settings.
+- **Direct USB Calculator Export (`⇧⌘E`)** — Auto-detects mounted `fx-CG` / removable USB volumes, shows an estimated size vs free-space meter, saves to root or subfolder, and optionally ejects safely.
+- **Clipboard & PNG Export** — Paste screenshots directly with **`⌘V`**, copy the quantized `384×192` RGB565 preview with **`⌘C`**, or export PNG frames (`⇧⌘P`).
+- **Multi-Frame Deck Studio** — Per-frame framing (zoom/pan/rotation/flip/undo-redo) across images, video frames, and PDF slices, with **Move ←/→**, **Duplicate**, **Delete**, **Add images…**, and **Apply framing to all** controls.
 - **Video Conversion (`AVFoundation`)** — Load MP4/MOV/M4V videos, scrub with START/END extraction markers, and extract 2–30 frames into a `.g3b` file.
-- **Image Editing & Interactive Axes** — Fit width/height, pan, scroll-wheel zoom (around axes origin when visible), 90° and custom angle rotation (`-90°…+90°`), flip H/V, undo/redo, draggable coordinate axes, and View Window inspector.
-- **G3 Studio v3 Icons** — `G3Studio.icns` is the app icon. `Scripts/generate_icons.swift` uses it to generate the `.g3p` and `.g3b` Finder icons.
+- **Companion CLI (`g3conv`)** — Scriptable command-line tool built alongside the app.
 - **Localization** — Automatically adapts to Italian and English based on macOS system language.
 
 ## Requirements
@@ -32,29 +34,31 @@ chmod +x build.sh
 ./build.sh
 ```
 
-The native app bundle is generated at `build/G3 Studio.app`.
+Outputs:
+- `build/G3 Studio.app`
+- `build/g3conv`
 
-You can also open `Package.swift` directly in Xcode.
-
-## Verification Scripts
+## `g3conv` CLI Usage
 
 ```bash
-# Verify OBCD, G3P, G3B binary format, and dithering round-trip
-swiftc -target arm64-apple-macosx14.0 -O -parse-as-library -lz \
-  -framework CoreGraphics -framework Foundation \
-  Sources/G3FormatEncoder.swift Tests/verify_g3.swift -o /tmp/verify_g3 && /tmp/verify_g3 && rm -f /tmp/verify_g3
-
-# Verify PDF auto-splitter, readability presets, and RGB565 preview round-trip
-swiftc -target arm64-apple-macosx14.0 -O -parse-as-library -lz \
-  -framework AppKit -framework CoreGraphics -framework CoreImage -framework ImageIO -framework PDFKit -framework Foundation \
-  Sources/G3FormatEncoder.swift Sources/ImageEditorModels.swift Sources/PDFSplitter.swift Tests/verify_pdf_and_preview.swift -o /tmp/verify_pdf && /tmp/verify_pdf && rm -f /tmp/verify_pdf
+./build/g3conv info picture.g3p
+./build/g3conv decode animation.g3b -o ./frames
+./build/g3conv convert photo.jpg -o photo.g3p --dither floyd --contrast 1.15
+./build/g3conv convert notes.png -o notes.g3p --preset bw --threshold 0.62 --invert
+./build/g3conv pdf lecture.pdf -o ./out --mode auto --overlap 10 --pages "1-3" --format g3b --preset crisp
 ```
 
-## Roadmap
+## Verification Tests
 
-- Batch conversion queue for folders and multiple PDFs
-- Companion CLI (`g3conv`)
-- Migrate verification scripts to `swift test`
+```bash
+chmod +x Tests/run_tests.sh
+./Tests/run_tests.sh
+```
+
+## CI & Automated Releases
+
+- `.github/workflows/ci.yml` runs the full verification suite, builds `G3 Studio.app` + `g3conv`, and checks signatures on every push/PR to `main`.
+- `.github/workflows/release.yml` builds and attaches `G3-Studio-<tag>-arm64.dmg`, `G3-Studio-<tag>-arm64.zip`, and `g3conv-<tag>-arm64` whenever you push a `v*` tag.
 
 ## License
 

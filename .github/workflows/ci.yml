@@ -14,29 +14,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify OBCD, G3P, G3B format & dithering
+      - name: Run full verification suite
         run: |
-          swiftc -target arm64-apple-macosx14.0 -O -parse-as-library -lz \
-            -framework CoreGraphics -framework Foundation \
-            Sources/G3FormatEncoder.swift Tests/verify_g3.swift \
-            -o /tmp/verify_g3
-          /tmp/verify_g3
-          rm -f /tmp/verify_g3
+          chmod +x Tests/run_tests.sh
+          ./Tests/run_tests.sh
 
-      - name: Verify PDF auto-splitter, presets, and RGB565 preview
-        run: |
-          swiftc -target arm64-apple-macosx14.0 -O -parse-as-library -lz \
-            -framework AppKit -framework CoreGraphics -framework CoreImage \
-            -framework ImageIO -framework PDFKit -framework Foundation \
-            Sources/G3FormatEncoder.swift Sources/ImageEditorModels.swift \
-            Sources/PDFSplitter.swift Tests/verify_pdf_and_preview.swift \
-            -o /tmp/verify_pdf
-          /tmp/verify_pdf
-          rm -f /tmp/verify_pdf
-
-      - name: Build native arm64 app bundle
+      - name: Build native arm64 app & g3conv CLI
         run: |
           chmod +x build.sh
           ./build.sh
           plutil -lint Resources/Info.plist
           codesign --verify --deep --strict "build/G3 Studio.app"
+          codesign --verify --strict "build/g3conv"

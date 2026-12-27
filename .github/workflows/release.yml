@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run verification suite
+        run: |
+          chmod +x Tests/run_tests.sh
+          ./Tests/run_tests.sh
+
+      - name: Build native arm64 app & g3conv CLI
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          plutil -lint Resources/Info.plist
+          codesign --verify --deep --strict "build/G3 Studio.app"
+
+      - name: Package ZIP and DMG
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "build/G3 Studio.app" "dist/G3-Studio-${TAG}-arm64.zip"
+          cp "build/g3conv" "dist/g3conv-${TAG}-arm64"
+          chmod +x "dist/g3conv-${TAG}-arm64"
+          mkdir -p dmg_root
+          cp -R "build/G3 Studio.app" dmg_root/
+          ln -s /Applications dmg_root/Applications
+          hdiutil create -volname "G3 Studio" -srcfolder dmg_root -ov -format UDZO "dist/G3-Studio-${TAG}-arm64.dmg"
+          rm -rf dmg_root
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/G3-Studio-*.dmg
+            dist/G3-Studio-*.zip
+            dist/g3conv-*

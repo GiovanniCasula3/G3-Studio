@@ -172,6 +172,55 @@ struct VerifyPDFAndPreview {
         let decoded = try G3FormatDecoder.decode(data: g3b)
         assertTrue(decoded.frames.count == renderedFrames.count, "Decoded PDF G3B frame count matches")
         print("   PASS: PDF slices -> G3B (\(g3b.count) bytes, \(decoded.frames.count) frames) verified.")
+
+        print("6. Testing manual tone adjustments (contrast, brightness, sharpness, threshold)...")
+        var toneXf = ImageTransformState.identity
+        toneXf.enhancement = .highContrastBW
+        toneXf.contrast = 1.4
+        toneXf.brightness = -0.05
+        toneXf.sharpness = 0.5
+        toneXf.bwThreshold = 0.70
+        let grayImg = makeSolidImage(r: 150, g: 150, b: 150)
+        let grayOut = CasioImageRenderer.render(image: grayImg, transform: toneXf, pixelScale: 1)!
+        var gpx = [UInt8](repeating: 0, count: 4)
+        let gCtx = CGContext(
+            data: &gpx, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        gCtx.draw(grayOut, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        assertTrue(gpx[0] == 0, "Mid-gray below 70% threshold becomes black")
+
+        print("7. Testing G3ProjectStore (.g3proj) save/load round-trip...")
+        let projURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_g3studio.g3proj")
+        defer { try? FileManager.default.removeItem(at: projURL) }
+        try G3ProjectStore.save(
+            sourceURLs: [URL(fileURLWithPath: "/tmp/a.png")],
+            images: [slices[0].image, whiteBox],
+            transforms: [toneXf, invXf],
+            selectedFrameIndex: 1,
+            axisState: AxisState(isVisible: true, originOffsetX: 12, originOffsetY: -8, xSpan: 20, ySpan: 10, isSquare: true),
+            startTime: 0.5,
+            stepTime: 2.0,
+            to: projURL
+        )
+        let loadedProj = try G3ProjectStore.load(from: projURL)
+        assertTrue(loadedProj.images.count == 2, "Project loaded 2 embedded frames")
+        assertTrue(loadedProj.document.selectedFrameIndex == 1, "Project preserved selectedFrameIndex")
+        assertTrue(loadedProj.document.frames[0].transform.dither == toneXf.dither, "Project preserved transform")
+        assertTrue(loadedProj.document.axisState.originOffsetX == 12, "Project preserved axisState")
+        assertTrue(loadedProj.document.stepTime == 2.0, "Project preserved stepTime")
+
+        print("8. Testing TextNoteGenerator multi-page pagination...")
+        var noteOpts = TextNoteOptions()
+        noteOpts.title = "Analisi 1"
+        noteOpts.body = (1...24).map { "Formula \($0): ∫ sin(x) dx = -cos(x) + C" }.joined(separator: "\n")
+        noteOpts.fontSize = 24
+        noteOpts.isDarkTheme = true
+        let noteSlides = TextNoteGenerator.renderSlides(options: noteOpts)
+        assertTrue(noteSlides.count >= 2, "24 formula lines should paginate into >= 2 slides")
+        assertTrue(noteSlides[0].width == 768 && noteSlides[0].height == 384, "Note slide is 768×384")
+        print("   PASS: Tone sliders, .g3proj round-trip, and TextNoteGenerator (\(noteSlides.count) slides) verified.")
         print("ALL PDF & CALCULATOR PREVIEW TESTS PASSED.")
     }
 }

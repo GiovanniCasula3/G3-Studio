@@ -55,6 +55,23 @@ struct G3StudioApp: App {
                 }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
 
+                Button(L10n.batchConvert) {
+                    vm.isShowingBatchSheet = true
+                }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button(L10n.openProject) {
+                    vm.openProjectPanel()
+                }
+
+                Button(L10n.saveProject) {
+                    vm.saveProjectPanel()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(vm.sourceImages.isEmpty)
+
                 Menu(L10n.t("Open Recent", "Apri recenti")) {
                     if vm.recentFiles.isEmpty {
                         Text(L10n.t("No Recent Files", "Nessun file recente"))
@@ -197,6 +214,9 @@ struct G3StudioApp: App {
 
                 Button(L10n.addImages) { vm.appendImagesPanel() }
                     .disabled(vm.sourceImages.count >= 30)
+
+                Button(L10n.textNoteGenerator) { vm.isShowingTextNoteSheet = true }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
 
                 Button(L10n.applyToAllFrames) { vm.applyCurrentFramingToAll() }
                     .disabled(vm.sourceImages.count <= 1)

@@ -78,11 +78,16 @@ public final class EditorViewModel: ObservableObject {
     @Published public var isShowingAboutSheet: Bool = false
     @Published public var isShowingCalculatorPreview: Bool = false
     @Published public var isShowingSendToCalculatorSheet: Bool = false
+    @Published public var isShowingAdjustmentsPopover: Bool = false
+    @Published public var isShowingTextNoteSheet: Bool = false
+    @Published public var isShowingBatchSheet: Bool = false
     @Published public var isShowingRGB565Inline: Bool = false
     @Published public var pdfImportState: PDFImportState?
     private var showPreviewAfterPDFImport = false
     public let calculatorPreviewState = CalculatorPreviewState()
     public let usbManager = CalculatorUSBManager()
+    public let textNoteState = TextNoteSheetState()
+    public let batchState = BatchConverterState()
     @Published public var isDropTargeted: Bool = false
     @Published public var dragBaseOffset: CGSize?
     @Published public var axisBaseOrigin: CGSize?
@@ -146,6 +151,10 @@ public final class EditorViewModel: ObservableObject {
         result.enhancement = transform.enhancement
         result.dither = transform.dither
         result.invertColors = transform.invertColors
+        result.contrast = transform.contrast
+        result.brightness = transform.brightness
+        result.sharpness = transform.sharpness
+        result.bwThreshold = transform.bwThreshold
         return result
     }
 
@@ -441,6 +450,11 @@ public final class EditorViewModel: ObservableObject {
         guard let first = sorted.first else { return }
 
         let ext = first.pathExtension.lowercased()
+        if ext == G3ProjectStore.fileExtension {
+            openProject(url: first)
+            return
+        }
+
         if ext == "pdf" {
             openPDF(url: first)
             return
@@ -925,6 +939,123 @@ public final class EditorViewModel: ObservableObject {
         guard !sourceImages.isEmpty else { return }
         let target = max(0, min(sourceImages.count - 1, selectedFrameIndex + delta))
         selectFrame(target)
+    }
+
+    // MARK: - Edit Existing G3P/G3B, Projects (.g3proj) & Generated Text Slides
+
+    public func editCurrentG3InDeck() {
+        guard case .g3Preview(let url, _, _, _, _, _, let vw, let st, let step) = mode,
+              !sourceImages.isEmpty else { return }
+        if let vw {
+            axisState.xSpan = max(0.01, vw.xMax - vw.xMin)
+            axisState.ySpan = max(0.01, vw.yMax - vw.yMin)
+        }
+        if let st { preferences.startTime = st }
+        if let step, step >= 0.001 && step <= 1000 { preferences.stepTime = step }
+
+        isMutatingFrameDeck = true
+        self.mode = .stillImages([url])
+        isMutatingFrameDeck = false
+        self.sourceURLs = [url]
+        self.transform = .identity
+        self.undoStack.removeAll()
+        self.redoStack.removeAll()
+        self.statusMessage = "\(sourceImages.count) \(L10n.framesLabel) · \(L10n.t("Editable deck", "Deck modificabile"))"
+    }
+
+    public func loadGeneratedTextSlides(_ slides: [CGImage], title: String) {
+        guard !slides.isEmpty else { return }
+        teardownMovie()
+        let safeTitle = title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+        let fileBase = safeTitle.isEmpty ? "notes" : safeTitle
+        let fallbackURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent("\(fileBase).png")
+
+        self.sourceImages = Array(slides.prefix(30))
+        self.sourceURLs = [fallbackURL]
+        self.selectedFrameIndex = 0
+        self.thumbnailPage = 0
+        self.mode = .stillImages([fallbackURL])
+        self.transform = .identity
+        self.undoStack.removeAll()
+        self.redoStack.removeAll()
+        self.hasExtractedFrames = false
+        self.statusMessage = "\(self.sourceImages.count) \(L10n.t("text slide(s) ready", "slide testo pronte")) (.\(outputExtension))"
+    }
+
+    public func saveProjectPanel() {
+        guard !sourceImages.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.title = L10n.saveProject
+        if let ut = UTType(filenameExtension: G3ProjectStore.fileExtension) {
+            panel.allowedContentTypes = [ut]
+        }
+        let baseName = sourceURLs.first?.deletingPathExtension().lastPathComponent ?? "project"
+        panel.nameFieldStringValue = "\(baseName).\(G3ProjectStore.fileExtension)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try G3ProjectStore.save(
+                sourceURLs: sourceURLs,
+                images: sourceImages,
+                transforms: exportTransforms,
+                selectedFrameIndex: selectedFrameIndex,
+                axisState: axisState,
+                startTime: preferences.startTime,
+                stepTime: preferences.stepTime,
+                to: url
+            )
+            addRecentFile(url)
+            statusMessage = "\(L10n.t("Project saved:", "Progetto salvato:")) \(url.lastPathComponent)"
+        } catch {
+            pendingAlert = PendingAlert(title: L10n.t("Error", "Errore"), message: error.localizedDescription)
+        }
+    }
+
+    public func openProjectPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let ut = UTType(filenameExtension: G3ProjectStore.fileExtension) {
+            panel.allowedContentTypes = [ut]
+        }
+        panel.title = L10n.openProject
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openProject(url: url)
+    }
+
+    public func openProject(url: URL) {
+        do {
+            let (doc, images) = try G3ProjectStore.load(from: url)
+            teardownMovie()
+            self.sourceImages = images
+            let urls = doc.sourcePaths.map { URL(fileURLWithPath: $0) }
+            self.sourceURLs = urls.isEmpty ? [url] : urls
+            self.mode = .stillImages(self.sourceURLs)
+            self.axisState = doc.axisState
+            self.preferences.startTime = doc.startTime
+            if doc.stepTime >= 0.001 && doc.stepTime <= 1000 {
+                self.preferences.stepTime = doc.stepTime
+            }
+            for (idx, frame) in doc.frames.enumerated() where idx < images.count {
+                self.frameEdits[idx] = PDFFrameEdits(transform: frame.transform, undoStack: [], redoStack: [])
+            }
+            let safeIdx = max(0, min(images.count - 1, doc.selectedFrameIndex))
+            self.selectedFrameIndex = safeIdx
+            self.thumbnailPage = safeIdx / 10
+            self.transform = doc.frames.indices.contains(safeIdx) ? doc.frames[safeIdx].transform : .identity
+            self.undoStack.removeAll()
+            self.redoStack.removeAll()
+            addRecentFile(url)
+            self.statusMessage = "\(L10n.t("Project opened:", "Progetto aperto:")) \(url.lastPathComponent) (\(images.count) \(L10n.framesLabel))"
+        } catch {
+            pendingAlert = PendingAlert(title: L10n.t("Error", "Errore"), message: error.localizedDescription)
+        }
     }
 
     // MARK: - Frame Deck Editing (Move, Duplicate, Delete, Add, Apply to All)

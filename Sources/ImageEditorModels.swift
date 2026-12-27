@@ -92,11 +92,18 @@ public enum L10n {
     public static var moveRight: String { t("Move right", "Sposta a destra") }
     public static var duplicateFrame: String { t("Duplicate frame", "Duplica fotogramma") }
     public static var deleteFrame: String { t("Delete frame", "Elimina fotogramma") }
+    public static var adjustments: String { t("Adjustments…", "Regolazioni…") }
+    public static var editInDeck: String { t("Edit in Deck", "Modifica nel deck") }
+    public static var saveProject: String { t("Save Project…", "Salva progetto…") }
+    public static var openProject: String { t("Open Project…", "Apri progetto…") }
+    public static var textNoteGenerator: String { t("New Text / Formula Card…", "Nuova scheda testo/formule…") }
+    public static var batchConvert: String { t("Batch Convert…", "Conversione batch…") }
+    public static var beforeAfter: String { t("Before / After", "Prima / Dopo") }
 }
 
 // MARK: - Transform, Enhancement & Axis Models
 
-public enum ImageEnhancementMode: String, CaseIterable, Identifiable, Sendable {
+public enum ImageEnhancementMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case original
     case crispDocument
     case highContrastBW
@@ -118,11 +125,12 @@ public extension RGB565DitherMode {
         case .none: return L10n.t("None", "Nessuno")
         case .floydSteinberg: return "Floyd-Steinberg"
         case .atkinson: return "Atkinson"
+        case .bayer4x4: return "Bayer 4×4"
         }
     }
 }
 
-public struct ImageTransformState: Equatable, Sendable {
+public struct ImageTransformState: Equatable, Sendable, Codable {
     public var offsetX: Double = 0.0   // in calculator pixels (384×192 space)
     public var offsetY: Double = 0.0   // in calculator pixels (positive = down in UI coords)
     public var zoom: Double = 1.0      // multiplier relative to fit-to-canvas scale
@@ -133,9 +141,17 @@ public struct ImageTransformState: Equatable, Sendable {
     public var enhancement: ImageEnhancementMode = .original
     public var dither: RGB565DitherMode = .none
     public var invertColors: Bool = false
+    public var contrast: Double = 1.0        // 0.5 ... 2.5
+    public var brightness: Double = 0.0      // -0.5 ... 0.5
+    public var sharpness: Double = 0.0       // 0.0 ... 2.0
+    public var bwThreshold: Double = 0.55    // 0.15 ... 0.90 (normalized luminance)
 
     public var totalRotationDegrees: Double {
         Double(rotation90Steps) * 90.0 + freeRotationDegrees
+    }
+
+    public var hasManualToneAdjustments: Bool {
+        abs(contrast - 1.0) > 0.005 || abs(brightness) > 0.005 || sharpness > 0.005 || abs(bwThreshold - 0.55) > 0.005
     }
 
     public static let identity = ImageTransformState()
@@ -150,7 +166,7 @@ public enum AxisScalePreset: Double, CaseIterable, Identifiable, Sendable {
     public var id: Double { rawValue }
 }
 
-public struct AxisState: Equatable, Sendable {
+public struct AxisState: Equatable, Sendable, Codable {
     public var isVisible: Bool = false
     /// Origin offset from the center of the 384×192 calculator display (in px).
     /// Positive originX moves origin right; positive originY moves origin down.
@@ -366,7 +382,14 @@ public enum CasioImageRenderer {
         )
         ctx.draw(image, in: drawRect)
         guard let baseImage = ctx.makeImage() else { return nil }
-        guard let enhanced = applyEnhancement(to: baseImage, mode: transform.enhancement) else { return nil }
+        guard let enhanced = applyEnhancement(
+            to: baseImage,
+            mode: transform.enhancement,
+            contrast: transform.contrast,
+            brightness: transform.brightness,
+            sharpness: transform.sharpness,
+            bwThreshold: transform.bwThreshold
+        ) else { return nil }
         return transform.invertColors ? (invert(enhanced) ?? enhanced) : enhanced
     }
 
@@ -393,37 +416,81 @@ public enum CasioImageRenderer {
 
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
-    /// Applies readability presets tuned for 384×192 calculator LCDs (especially PDFs & formulas).
-    public static func applyEnhancement(to image: CGImage, mode: ImageEnhancementMode) -> CGImage? {
-        guard mode != .original else { return image }
+    /// Applies readability presets and manual tone sliders tuned for 384×192 calculator LCDs.
+    public static func applyEnhancement(
+        to image: CGImage,
+        mode: ImageEnhancementMode,
+        contrast: Double = 1.0,
+        brightness: Double = 0.0,
+        sharpness: Double = 0.0,
+        bwThreshold: Double = 0.55
+    ) -> CGImage? {
+        let hasTone = abs(contrast - 1.0) > 0.005 || abs(brightness) > 0.005 || sharpness > 0.005
+        guard mode != .original || hasTone else { return image }
         var ciImage = CIImage(cgImage: image)
 
         switch mode {
         case .original:
-            return image
+            if abs(contrast - 1.0) > 0.005 || abs(brightness) > 0.005 {
+                if let adj = CIFilter(name: "CIColorControls", parameters: [
+                    kCIInputImageKey: ciImage,
+                    kCIInputContrastKey: contrast,
+                    kCIInputBrightnessKey: brightness
+                ])?.outputImage {
+                    ciImage = adj
+                }
+            }
+            if sharpness > 0.005 {
+                if let sharp = CIFilter(name: "CISharpenLuminance", parameters: [
+                    kCIInputImageKey: ciImage,
+                    kCIInputSharpnessKey: sharpness
+                ])?.outputImage {
+                    ciImage = sharp
+                }
+            }
+            return ciContext.createCGImage(ciImage, from: ciImage.extent) ?? image
 
         case .crispDocument:
             // High-contrast grayscale + unsharp mask for razor-sharp small formulas & text
             if let mono = CIFilter(name: "CIColorControls", parameters: [
                 kCIInputImageKey: ciImage,
                 kCIInputSaturationKey: 0.0,
-                kCIInputContrastKey: 1.55,
-                kCIInputBrightnessKey: 0.06
+                kCIInputContrastKey: 1.55 * contrast,
+                kCIInputBrightnessKey: 0.06 + brightness
             ])?.outputImage {
                 ciImage = mono
             }
             if let sharp = CIFilter(name: "CISharpenLuminance", parameters: [
                 kCIInputImageKey: ciImage,
-                kCIInputSharpnessKey: 0.75
+                kCIInputSharpnessKey: 0.75 + sharpness
             ])?.outputImage {
                 ciImage = sharp
             }
             return ciContext.createCGImage(ciImage, from: ciImage.extent) ?? image
 
         case .highContrastBW:
+            // Apply optional tone adjustments before thresholding
+            var source = image
+            if hasTone {
+                if let adj = CIFilter(name: "CIColorControls", parameters: [
+                    kCIInputImageKey: ciImage,
+                    kCIInputContrastKey: contrast,
+                    kCIInputBrightnessKey: brightness
+                ])?.outputImage {
+                    ciImage = adj
+                }
+                if sharpness > 0.005, let sharp = CIFilter(name: "CISharpenLuminance", parameters: [
+                    kCIInputImageKey: ciImage,
+                    kCIInputSharpnessKey: sharpness
+                ])?.outputImage {
+                    ciImage = sharp
+                }
+                source = ciContext.createCGImage(ciImage, from: ciImage.extent) ?? image
+            }
+
             // Crisp black-and-white threshold (great for scanned notes / dense math PDFs)
-            let w = image.width
-            let h = image.height
+            let w = source.width
+            let h = source.height
             let bpr = w * 4
             var rgba = [UInt8](repeating: 255, count: bpr * h)
             guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -431,18 +498,10 @@ public enum CasioImageRenderer {
                       data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
                       space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                   )
-            else { return image }
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            else { return source }
+            ctx.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
 
-            // Compute mean luminance for adaptive threshold biased slightly bright so thin strokes stay crisp
-            var sumLum: Double = 0
-            let total = w * h
-            for i in stride(from: 0, to: rgba.count, by: 4) {
-                sumLum += 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
-            }
-            let mean = sumLum / Double(max(1, total))
-            let threshold = min(215.0, max(120.0, mean * 0.86))
-
+            let threshold = min(245.0, max(20.0, bwThreshold * 255.0))
             for i in stride(from: 0, to: rgba.count, by: 4) {
                 let lum = 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
                 let v: UInt8 = lum < threshold ? 0 : 255
@@ -451,7 +510,7 @@ public enum CasioImageRenderer {
                 rgba[i + 2] = v
                 rgba[i + 3] = 255
             }
-            return ctx.makeImage() ?? image
+            return ctx.makeImage() ?? source
         }
     }
 

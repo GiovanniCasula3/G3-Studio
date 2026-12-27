@@ -257,6 +257,21 @@ public struct SendToCalculatorSheet: View {
                     .foregroundColor(.red)
             }
 
+            if let selected = usb.volumes.first(where: { $0.url == usb.selectedVolumeURL }),
+               let free = selected.availableBytes, free > 0,
+               let est = vm.calculatorPreviewState.estimatedSizeBytes {
+                let ratio = min(1.0, Double(est) / Double(free))
+                let estText = ByteCountFormatter.string(fromByteCount: Int64(est), countStyle: .file)
+                let freeText = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: max(0.01, ratio))
+                        .tint(ratio > 0.8 ? .red : (ratio > 0.4 ? .orange : .green))
+                    Text("\(L10n.t("Estimated size:", "Peso stimato:")) \(estText) / \(L10n.t("Free:", "Libero:")) \(freeText)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+
             HStack {
                 Button(L10n.cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -281,6 +296,7 @@ public struct SendToCalculatorSheet: View {
         .onAppear {
             usb.exportStatusMessage = nil
             usb.refreshVolumes()
+            vm.calculatorPreviewState.computeEstimatedSize(vm: vm)
         }
     }
 }
