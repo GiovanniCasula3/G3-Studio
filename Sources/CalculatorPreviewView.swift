@@ -290,6 +290,9 @@ public struct CalculatorPreviewSheet: View {
                         .labelsHidden()
                         .frame(width: 140)
                     }
+
+                    Toggle(L10n.invertColors, isOn: $vm.transform.invertColors)
+                        .font(.caption)
                 }
             }
 
@@ -335,6 +338,15 @@ public struct CalculatorPreviewSheet: View {
                         vm.performDefaultConvert()
                     } label: {
                         Label(L10n.convert + " (.\(vm.outputExtension))", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        state.stopSlideshow()
+                        dismiss()
+                        vm.isShowingSendToCalculatorSheet = true
+                    } label: {
+                        Label(L10n.sendToCalculator, systemImage: "cable.connector")
                     }
                     .buttonStyle(.bordered)
                 }

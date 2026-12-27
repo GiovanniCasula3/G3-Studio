@@ -50,7 +50,7 @@ actor PDFSlicePreviewRenderer {
     static let pixelScale = 6
 
     private let document: PDFDocument
-    private let slices: [PDFRenderedSlice]
+    private var slices: [PDFRenderedSlice]
 
     init(document: PDFDocument, slices: [PDFRenderedSlice]) {
         self.document = document
@@ -60,6 +60,21 @@ actor PDFSlicePreviewRenderer {
     func render(at index: Int) -> CGImage? {
         guard !Task.isCancelled, slices.indices.contains(index) else { return nil }
         return PDFSplitter.renderPreview(of: slices[index], in: document, pixelScale: Self.pixelScale)
+    }
+
+    func swap(_ i: Int, _ j: Int) {
+        guard slices.indices.contains(i), slices.indices.contains(j) else { return }
+        slices.swapAt(i, j)
+    }
+
+    func duplicate(at index: Int) {
+        guard slices.indices.contains(index) else { return }
+        slices.insert(slices[index], at: index + 1)
+    }
+
+    func remove(at index: Int) {
+        guard slices.indices.contains(index) else { return }
+        slices.remove(at: index)
     }
 }
 

@@ -84,6 +84,12 @@ struct G3StudioApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!vm.canConvert)
+
+                Button(L10n.exportPNG) {
+                    vm.exportPNGPanel()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(vm.currentSourceImage == nil)
             }
 
             CommandGroup(replacing: .undoRedo) {
@@ -94,6 +100,15 @@ struct G3StudioApp: App {
                 Button(L10n.redo) { vm.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(!vm.canRedo)
+
+                Divider()
+
+                Button(L10n.copyPreview) { vm.copyCalculatorPreviewToClipboard() }
+                    .keyboardShortcut("c", modifiers: .command)
+                    .disabled(vm.currentSourceImage == nil)
+
+                Button(L10n.pasteImage) { vm.pasteImageFromClipboard() }
+                    .keyboardShortcut("v", modifiers: .command)
 
                 Divider()
 
@@ -115,6 +130,12 @@ struct G3StudioApp: App {
 
                 Button(L10n.flipV) { vm.flipVertically() }
                     .disabled(vm.currentSourceImage == nil)
+
+                Button(L10n.invertColors) {
+                    vm.pushUndoSnapshot()
+                    vm.transform.invertColors.toggle()
+                }
+                .disabled(vm.currentSourceImage == nil)
             }
 
             CommandMenu(L10n.view) {
@@ -167,6 +188,18 @@ struct G3StudioApp: App {
                 Button(L10n.convert) { vm.performDefaultConvert() }
                     .keyboardShortcut("e", modifiers: .command)
                     .disabled(!vm.canConvert)
+
+                Button(L10n.sendToCalculator) { vm.isShowingSendToCalculatorSheet = true }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(!vm.canConvert)
+
+                Divider()
+
+                Button(L10n.addImages) { vm.appendImagesPanel() }
+                    .disabled(vm.sourceImages.count >= 30)
+
+                Button(L10n.applyToAllFrames) { vm.applyCurrentFramingToAll() }
+                    .disabled(vm.sourceImages.count <= 1)
 
                 if case .movie = vm.mode {
                     Divider()

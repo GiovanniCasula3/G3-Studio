@@ -9,6 +9,20 @@ func assertTrue(_ cond: Bool, _ msg: String) {
     }
 }
 
+func makeSolidImage(r: UInt8, g: UInt8, b: UInt8, width: Int = 32, height: Int = 16) -> CGImage {
+    var rgba = [UInt8](repeating: 255, count: width * height * 4)
+    for i in stride(from: 0, to: rgba.count, by: 4) {
+        rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255
+    }
+    let provider = CGDataProvider(data: Data(rgba) as CFData)!
+    return CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+    )!
+}
+
 func makeSyntheticPDF(pageCount: Int, width: CGFloat = 595, height: CGFloat = 842) -> PDFDocument {
     let data = NSMutableData()
     var mediaBox = CGRect(x: 0, y: 0, width: width, height: height)
@@ -122,7 +136,7 @@ struct VerifyPDFAndPreview {
                        "G3P decoded pixels match the LCD preview for \(dither)")
         }
 
-        print("5. Testing readability presets (Crisp Doc & High-Contrast B&W)...")
+        print("5. Testing readability presets (Crisp Doc, High-Contrast B&W & Invert)...")
         for preset in ImageEnhancementMode.allCases {
             var xf = ImageTransformState.identity
             xf.enhancement = preset
@@ -133,6 +147,19 @@ struct VerifyPDFAndPreview {
             assertTrue(dec.frames.count == 1 && dec.width == 384 && dec.height == 192,
                        "Round-trip preset \(preset) + Atkinson stays at calculator resolution")
         }
+        var invXf = ImageTransformState.identity
+        invXf.invertColors = true
+        let whiteBox = makeSolidImage(r: 255, g: 255, b: 255)
+        let inverted = CasioImageRenderer.render(image: whiteBox, transform: invXf, pixelScale: 1)!
+        var invPx = [UInt8](repeating: 0, count: 4)
+        let invCtx = CGContext(
+            data: &invPx, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        invCtx.draw(inverted, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        assertTrue(invPx[0] < 10 && invPx[1] < 10 && invPx[2] < 10, "Inverted white should become black")
+        print("   PASS: Readability presets & invertColors verified.")
 
         // Verify encoding those slices into a real .g3b file works seamlessly
         var renderedFrames: [CGImage] = []

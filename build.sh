@@ -35,6 +35,7 @@ swiftc \
     "$ROOT/Sources/G3FormatEncoder.swift" \
     "$ROOT/Sources/ImageEditorModels.swift" \
     "$ROOT/Sources/PDFSplitter.swift" \
+    "$ROOT/Sources/CalculatorUSBManager.swift" \
     "$ROOT/Sources/EditorViewModel.swift" \
     "$ROOT/Sources/CalculatorPreviewView.swift" \
     "$ROOT/Sources/PDFImportSheet.swift" \

@@ -138,6 +138,9 @@ public struct MainContentView: View {
         .sheet(isPresented: $vm.isShowingCalculatorPreview) {
             CalculatorPreviewSheet(vm: vm, state: vm.calculatorPreviewState)
         }
+        .sheet(isPresented: $vm.isShowingSendToCalculatorSheet) {
+            SendToCalculatorSheet(vm: vm, usb: vm.usbManager)
+        }
         .sheet(
             isPresented: Binding(
                 get: { vm.pdfImportState != nil },
@@ -315,6 +318,16 @@ public struct MainContentView: View {
                 isEnabled: vm.currentSourceImage != nil && !isG3Preview
             ) {
                 vm.flipVertically()
+            }
+
+            CasioToolButton(
+                icon: "circle.lefthalf.filled",
+                tooltip: L10n.invertColors,
+                isActive: vm.transform.invertColors,
+                isEnabled: vm.currentSourceImage != nil && !isG3Preview
+            ) {
+                vm.pushUndoSnapshot()
+                vm.transform.invertColors.toggle()
             }
 
             Spacer()
@@ -555,6 +568,16 @@ public struct MainContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
+
+                Button {
+                    vm.pasteImageFromClipboard()
+                } label: {
+                    Label(L10n.pasteImage, systemImage: "doc.on.clipboard")
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
             .padding(.top, 4)
         }
@@ -643,7 +666,7 @@ public struct MainContentView: View {
 
             Spacer()
 
-            // Right: Preview, Save As & Status
+            // Right: USB Send, Preview, Save As & Status
             if vm.currentSourceImage != nil {
                 Button {
                     vm.isShowingCalculatorPreview = true
@@ -656,6 +679,20 @@ public struct MainContentView: View {
             }
 
             if vm.canConvert {
+                Button {
+                    vm.isShowingSendToCalculatorSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "cable.connector")
+                        Text(vm.usbManager.preferredCasioVolume?.isLikelyCasio == true ? "fx-CG" : "USB")
+                    }
+                    .font(.system(size: 12))
+                }
+                .buttonStyle(.bordered)
+                .tint(vm.usbManager.preferredCasioVolume?.isLikelyCasio == true ? .green : nil)
+                .controlSize(.regular)
+                .help(L10n.sendToCalculator)
+
                 Button {
                     vm.performSaveAs()
                 } label: {
@@ -1009,88 +1046,180 @@ private struct ThumbnailStripView: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 5)
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Back buttons
-            VStack(spacing: 6) {
-                Button { vm.stepThumbnail(delta: -1) } label: {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 22, height: 28)
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                // Back buttons
+                VStack(spacing: 6) {
+                    Button { vm.stepThumbnail(delta: -1) } label: {
+                        Image(systemName: "chevron.left")
+                            .frame(width: 22, height: 28)
+                    }
+                    .help(L10n.back1)
+                    Button { vm.stepThumbnail(delta: -10) } label: {
+                        Image(systemName: "chevron.left.2")
+                            .frame(width: 22, height: 28)
+                    }
+                    .help(L10n.back10)
                 }
-                .help(L10n.back1)
-                Button { vm.stepThumbnail(delta: -10) } label: {
-                    Image(systemName: "chevron.left.2")
-                        .frame(width: 22, height: 28)
-                }
-                .help(L10n.back10)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(vm.selectedFrameIndex <= 0)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(vm.selectedFrameIndex <= 0)
 
-            // 10-slot filmstrip grid (2 rows × 5 columns)
-            LazyVGrid(columns: columns, spacing: 6) {
-                let pageIndices = vm.currentPageIndices
-                ForEach(0..<10, id: \.self) { slot in
-                    if slot < pageIndices.count {
-                        let idx = pageIndices[slot]
-                        let isSelected = idx == vm.selectedFrameIndex
-                        Button {
-                            vm.selectFrame(idx)
-                        } label: {
-                            ZStack(alignment: .topLeading) {
-                                if let thumb = CasioImageRenderer.makeThumbnail(
-                                    from: vm.sourceImages[idx],
-                                    transform: isG3Preview ? .identity : vm.transform(forFrameAt: idx)
-                                ) {
-                                    Image(decorative: thumb, scale: 1.0, orientation: .up)
-                                        .resizable()
-                                        .aspectRatio(2.0, contentMode: .fit)
-                                        .frame(height: 44)
+                // 10-slot filmstrip grid (2 rows × 5 columns)
+                LazyVGrid(columns: columns, spacing: 6) {
+                    let pageIndices = vm.currentPageIndices
+                    ForEach(0..<10, id: \.self) { slot in
+                        if slot < pageIndices.count {
+                            let idx = pageIndices[slot]
+                            let isSelected = idx == vm.selectedFrameIndex
+                            Button {
+                                vm.selectFrame(idx)
+                            } label: {
+                                ZStack(alignment: .topLeading) {
+                                    if let thumb = CasioImageRenderer.makeThumbnail(
+                                        from: vm.sourceImages[idx],
+                                        transform: isG3Preview ? .identity : vm.transform(forFrameAt: idx)
+                                    ) {
+                                        Image(decorative: thumb, scale: 1.0, orientation: .up)
+                                            .resizable()
+                                            .aspectRatio(2.0, contentMode: .fit)
+                                            .frame(height: 44)
+                                    }
+                                    Text("\(idx + 1)")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(isSelected ? Color.accentColor : Color.black.opacity(0.65))
+                                        .cornerRadius(3)
+                                        .padding(2)
                                 }
-                                Text("\(idx + 1)")
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(isSelected ? Color.accentColor : Color.black.opacity(0.65))
-                                    .cornerRadius(3)
-                                    .padding(2)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(Color.white)
+                                .cornerRadius(4)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: isSelected ? 2.5 : 1)
+                                )
                             }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(Color.white)
-                            .cornerRadius(4)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: isSelected ? 2.5 : 1)
-                            )
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if !isG3Preview {
+                                    Button(L10n.moveLeft) {
+                                        vm.selectFrame(idx)
+                                        vm.moveSelectedFrame(delta: -1)
+                                    }
+                                    .disabled(idx <= 0)
+
+                                    Button(L10n.moveRight) {
+                                        vm.selectFrame(idx)
+                                        vm.moveSelectedFrame(delta: 1)
+                                    }
+                                    .disabled(idx >= vm.sourceImages.count - 1)
+
+                                    Button(L10n.duplicateFrame) {
+                                        vm.selectFrame(idx)
+                                        vm.duplicateSelectedFrame()
+                                    }
+                                    .disabled(vm.sourceImages.count >= 30)
+
+                                    Divider()
+
+                                    Button(L10n.applyToAllFrames) {
+                                        vm.selectFrame(idx)
+                                        vm.applyCurrentFramingToAll()
+                                    }
+
+                                    Divider()
+
+                                    Button(L10n.deleteFrame, role: .destructive) {
+                                        vm.selectFrame(idx)
+                                        vm.deleteSelectedFrame()
+                                    }
+                                    .disabled(vm.sourceImages.count <= 1)
+                                }
+                            }
+                        } else {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.white.opacity(0.03))
+                                .frame(height: 44)
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.06)))
                         }
-                        .buttonStyle(.plain)
-                    } else {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(Color.white.opacity(0.03))
-                            .frame(height: 44)
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.06)))
                     }
                 }
+
+                // Forward buttons
+                VStack(spacing: 6) {
+                    Button { vm.stepThumbnail(delta: 1) } label: {
+                        Image(systemName: "chevron.right")
+                            .frame(width: 22, height: 28)
+                    }
+                    .help(L10n.forward1)
+                    Button { vm.stepThumbnail(delta: 10) } label: {
+                        Image(systemName: "chevron.right.2")
+                            .frame(width: 22, height: 28)
+                    }
+                    .help(L10n.forward10)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(vm.selectedFrameIndex >= vm.sourceImages.count - 1)
             }
 
-            // Forward buttons
-            VStack(spacing: 6) {
-                Button { vm.stepThumbnail(delta: 1) } label: {
-                    Image(systemName: "chevron.right")
-                        .frame(width: 22, height: 28)
+            if !isG3Preview && vm.sourceImages.count > 1 {
+                HStack(spacing: 6) {
+                    Text(String(
+                        format: "%@ %d / %d  (%d/%d)",
+                        L10n.t("Frame", "Fotogramma"),
+                        vm.selectedFrameIndex + 1,
+                        vm.sourceImages.count,
+                        vm.thumbnailPage + 1,
+                        vm.totalPages
+                    ))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.55))
+
+                    Spacer()
+
+                    Button { vm.moveSelectedFrame(delta: -1) } label: {
+                        Image(systemName: "arrow.left")
+                    }
+                    .disabled(vm.selectedFrameIndex <= 0)
+                    .help(L10n.moveLeft)
+
+                    Button { vm.moveSelectedFrame(delta: 1) } label: {
+                        Image(systemName: "arrow.right")
+                    }
+                    .disabled(vm.selectedFrameIndex >= vm.sourceImages.count - 1)
+                    .help(L10n.moveRight)
+
+                    Button { vm.duplicateSelectedFrame() } label: {
+                        Image(systemName: "plus.square.on.square")
+                    }
+                    .disabled(vm.sourceImages.count >= 30)
+                    .help(L10n.duplicateFrame)
+
+                    Button { vm.appendImagesPanel() } label: {
+                        Image(systemName: "photo.badge.plus")
+                    }
+                    .disabled(vm.sourceImages.count >= 30)
+                    .help(L10n.addImages)
+
+                    Button { vm.applyCurrentFramingToAll() } label: {
+                        Image(systemName: "square.on.square.dashed")
+                    }
+                    .help(L10n.applyToAllFrames)
+
+                    Button { vm.deleteSelectedFrame() } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(vm.sourceImages.count <= 1)
+                    .help(L10n.deleteFrame)
                 }
-                .help(L10n.forward1)
-                Button { vm.stepThumbnail(delta: 10) } label: {
-                    Image(systemName: "chevron.right.2")
-                        .frame(width: 22, height: 28)
-                }
-                .help(L10n.forward10)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(vm.selectedFrameIndex >= vm.sourceImages.count - 1)
         }
         .padding(8)
         .background(Color.black.opacity(0.24))
@@ -1400,7 +1529,7 @@ private struct AboutSheet: View {
                 .font(.subheadline)
                 .foregroundColor(.accentColor)
 
-            Text("v2.0.1 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
+            Text("v2.1.0 · Swift / SwiftUI / AVFoundation / PDFKit / zlib")
                 .font(.caption)
                 .foregroundColor(.secondary)
 

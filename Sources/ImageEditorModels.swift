@@ -81,6 +81,17 @@ public enum L10n {
     public static var prefsTimeInfo: String { t("Time information", "Informazioni temporali") }
     public static var prefsStartValue: String { t("Starting value", "Valore iniziale") }
     public static var prefsStepValue: String { t("Step", "Passo") }
+    public static var sendToCalculator: String { t("Send to Calculator…", "Invia alla calcolatrice…") }
+    public static var pasteImage: String { t("Paste Image", "Incolla immagine") }
+    public static var copyPreview: String { t("Copy Calculator Preview", "Copia anteprima calcolatrice") }
+    public static var exportPNG: String { t("Export PNG…", "Esporta PNG…") }
+    public static var invertColors: String { t("Invert colors", "Inverti colori") }
+    public static var addImages: String { t("Add images…", "Aggiungi immagini…") }
+    public static var applyToAllFrames: String { t("Apply framing to all", "Applica a tutti") }
+    public static var moveLeft: String { t("Move left", "Sposta a sinistra") }
+    public static var moveRight: String { t("Move right", "Sposta a destra") }
+    public static var duplicateFrame: String { t("Duplicate frame", "Duplica fotogramma") }
+    public static var deleteFrame: String { t("Delete frame", "Elimina fotogramma") }
 }
 
 // MARK: - Transform, Enhancement & Axis Models
@@ -121,6 +132,7 @@ public struct ImageTransformState: Equatable, Sendable {
     public var flipV: Bool = false
     public var enhancement: ImageEnhancementMode = .original
     public var dither: RGB565DitherMode = .none
+    public var invertColors: Bool = false
 
     public var totalRotationDegrees: Double {
         Double(rotation90Steps) * 90.0 + freeRotationDegrees
@@ -354,7 +366,29 @@ public enum CasioImageRenderer {
         )
         ctx.draw(image, in: drawRect)
         guard let baseImage = ctx.makeImage() else { return nil }
-        return applyEnhancement(to: baseImage, mode: transform.enhancement)
+        guard let enhanced = applyEnhancement(to: baseImage, mode: transform.enhancement) else { return nil }
+        return transform.invertColors ? (invert(enhanced) ?? enhanced) : enhanced
+    }
+
+    public static func invert(_ image: CGImage) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        let bpr = w * 4
+        var rgba = [UInt8](repeating: 255, count: bpr * h)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            rgba[i] = 255 - rgba[i]
+            rgba[i + 1] = 255 - rgba[i + 1]
+            rgba[i + 2] = 255 - rgba[i + 2]
+            rgba[i + 3] = 255
+        }
+        return ctx.makeImage()
     }
 
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])

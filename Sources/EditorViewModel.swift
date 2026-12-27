@@ -38,14 +38,16 @@ public final class EditorViewModel: ObservableObject {
     @Published public var mode: LoadedContentMode = .empty
     @Published public var sourceImages: [CGImage] = [] {
         didSet {
+            guard !isMutatingFrameDeck else { return }
             pdfPreviewRenderer = nil
             pdfPreviewFrame = nil
-            pdfFrameEdits.removeAll()
+            frameEdits.removeAll()
             dragBaseOffset = nil
         }
     }
+    private var isMutatingFrameDeck = false
     private var pdfPreviewRenderer: PDFSlicePreviewRenderer?
-    private var pdfFrameEdits: [Int: PDFFrameEdits] = [:]
+    private var frameEdits: [Int: PDFFrameEdits] = [:]
     @Published private var pdfPreviewFrame: (index: Int, image: CGImage)?
     @Published public var sourceURLs: [URL] = []
     @Published public private(set) var selectedFrameIndex: Int = 0
@@ -75,10 +77,12 @@ public final class EditorViewModel: ObservableObject {
     @Published public var isShowingPreferencesSheet: Bool = false
     @Published public var isShowingAboutSheet: Bool = false
     @Published public var isShowingCalculatorPreview: Bool = false
+    @Published public var isShowingSendToCalculatorSheet: Bool = false
     @Published public var isShowingRGB565Inline: Bool = false
     @Published public var pdfImportState: PDFImportState?
     private var showPreviewAfterPDFImport = false
     public let calculatorPreviewState = CalculatorPreviewState()
+    public let usbManager = CalculatorUSBManager()
     @Published public var isDropTargeted: Bool = false
     @Published public var dragBaseOffset: CGSize?
     @Published public var axisBaseOrigin: CGSize?
@@ -119,9 +123,18 @@ public final class EditorViewModel: ObservableObject {
 
     var hasPDFPreview: Bool { pdfPreviewRenderer != nil }
 
+    var usesPerFrameEdits: Bool {
+        sourceImages.count > 1 && !isG3ReadOnly
+    }
+
+    private var isG3ReadOnly: Bool {
+        if case .g3Preview = mode { return true }
+        return false
+    }
+
     func transform(forFrameAt index: Int) -> ImageTransformState {
-        guard hasPDFPreview, index != selectedFrameIndex else { return transform }
-        return applyingCurrentFilters(to: pdfFrameEdits[index]?.transform ?? .identity)
+        guard usesPerFrameEdits, index != selectedFrameIndex else { return transform }
+        return applyingCurrentFilters(to: frameEdits[index]?.transform ?? .identity)
     }
 
     var exportTransforms: [ImageTransformState] {
@@ -132,6 +145,7 @@ public final class EditorViewModel: ObservableObject {
         var result = geometry
         result.enhancement = transform.enhancement
         result.dither = transform.dither
+        result.invertColors = transform.invertColors
         return result
     }
 
@@ -786,13 +800,13 @@ public final class EditorViewModel: ObservableObject {
     public func undo() {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(transform)
-        transform = hasPDFPreview ? applyingCurrentFilters(to: prev) : prev
+        transform = usesPerFrameEdits ? applyingCurrentFilters(to: prev) : prev
     }
 
     public func redo() {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(transform)
-        transform = hasPDFPreview ? applyingCurrentFilters(to: next) : next
+        transform = usesPerFrameEdits ? applyingCurrentFilters(to: next) : next
     }
 
     func panFrame(translation: CGSize, pointsPerPixel: CGFloat) {
@@ -871,7 +885,7 @@ public final class EditorViewModel: ObservableObject {
     }
 
     private var resetTransform: ImageTransformState {
-        hasPDFPreview ? applyingCurrentFilters(to: .identity) : .identity
+        usesPerFrameEdits ? applyingCurrentFilters(to: .identity) : .identity
     }
 
     var canResetAdjustments: Bool { transform != resetTransform }
@@ -893,13 +907,13 @@ public final class EditorViewModel: ObservableObject {
 
     public func selectFrame(_ index: Int) {
         guard sourceImages.indices.contains(index) else { return }
-        if hasPDFPreview && index != selectedFrameIndex {
+        if usesPerFrameEdits && index != selectedFrameIndex {
             let nextTransform = transform(forFrameAt: index)
-            pdfFrameEdits[selectedFrameIndex] = PDFFrameEdits(
+            frameEdits[selectedFrameIndex] = PDFFrameEdits(
                 transform: transform, undoStack: undoStack, redoStack: redoStack
             )
-            undoStack = pdfFrameEdits[index]?.undoStack ?? []
-            redoStack = pdfFrameEdits[index]?.redoStack ?? []
+            undoStack = frameEdits[index]?.undoStack ?? []
+            redoStack = frameEdits[index]?.redoStack ?? []
             dragBaseOffset = nil
             transform = nextTransform
         }
@@ -911,6 +925,340 @@ public final class EditorViewModel: ObservableObject {
         guard !sourceImages.isEmpty else { return }
         let target = max(0, min(sourceImages.count - 1, selectedFrameIndex + delta))
         selectFrame(target)
+    }
+
+    // MARK: - Frame Deck Editing (Move, Duplicate, Delete, Add, Apply to All)
+
+    private func saveCurrentFrameEdits() {
+        frameEdits[selectedFrameIndex] = PDFFrameEdits(
+            transform: transform, undoStack: undoStack, redoStack: redoStack
+        )
+    }
+
+    public func applyCurrentFramingToAll() {
+        guard sourceImages.count > 1, !isG3ReadOnly else { return }
+        let template = transform
+        for idx in sourceImages.indices {
+            frameEdits[idx] = PDFFrameEdits(transform: template, undoStack: [], redoStack: [])
+        }
+        statusMessage = L10n.t(
+            "Applied current framing to all \(sourceImages.count) frames.",
+            "Inquadratura applicata a tutti i \(sourceImages.count) fotogrammi."
+        )
+    }
+
+    public func moveSelectedFrame(delta: Int) {
+        guard sourceImages.count > 1, !isG3ReadOnly else { return }
+        let src = selectedFrameIndex
+        let dst = src + delta
+        guard sourceImages.indices.contains(dst) else { return }
+
+        saveCurrentFrameEdits()
+        let srcEdit = frameEdits[src]
+        let dstEdit = frameEdits[dst]
+
+        isMutatingFrameDeck = true
+        sourceImages.swapAt(src, dst)
+        isMutatingFrameDeck = false
+
+        frameEdits[src] = dstEdit
+        frameEdits[dst] = srcEdit
+        pdfPreviewFrame = nil
+        if let renderer = pdfPreviewRenderer {
+            Task { await renderer.swap(src, dst) }
+        }
+        selectedFrameIndex = dst
+        thumbnailPage = dst / 10
+    }
+
+    public func duplicateSelectedFrame() {
+        guard !sourceImages.isEmpty, sourceImages.count < 30, !isG3ReadOnly else { return }
+        let idx = selectedFrameIndex
+        saveCurrentFrameEdits()
+
+        let clonedImage = sourceImages[idx]
+        var shifted: [Int: PDFFrameEdits] = [:]
+        for (k, v) in frameEdits {
+            if k <= idx {
+                shifted[k] = v
+            } else {
+                shifted[k + 1] = v
+            }
+        }
+        shifted[idx + 1] = PDFFrameEdits(transform: transform, undoStack: [], redoStack: [])
+
+        isMutatingFrameDeck = true
+        sourceImages.insert(clonedImage, at: idx + 1)
+        isMutatingFrameDeck = false
+
+        frameEdits = shifted
+        pdfPreviewFrame = nil
+        if let renderer = pdfPreviewRenderer {
+            Task { await renderer.duplicate(at: idx) }
+        }
+        selectedFrameIndex = idx + 1
+        thumbnailPage = (idx + 1) / 10
+        statusMessage = "\(sourceImages.count) \(L10n.framesLabel) → 384×192 (.g3b)"
+    }
+
+    public func deleteSelectedFrame() {
+        guard sourceImages.count > 1, !isG3ReadOnly else { return }
+        let idx = selectedFrameIndex
+        saveCurrentFrameEdits()
+
+        var shifted: [Int: PDFFrameEdits] = [:]
+        for (k, v) in frameEdits {
+            if k < idx {
+                shifted[k] = v
+            } else if k > idx {
+                shifted[k - 1] = v
+            }
+        }
+
+        isMutatingFrameDeck = true
+        sourceImages.remove(at: idx)
+        isMutatingFrameDeck = false
+
+        frameEdits = shifted
+        pdfPreviewFrame = nil
+        if let renderer = pdfPreviewRenderer {
+            Task { await renderer.remove(at: idx) }
+        }
+
+        let newIdx = min(idx, sourceImages.count - 1)
+        selectedFrameIndex = newIdx
+        thumbnailPage = newIdx / 10
+        let restored = frameEdits[newIdx]
+        transform = applyingCurrentFilters(to: restored?.transform ?? .identity)
+        undoStack = restored?.undoStack ?? []
+        redoStack = restored?.redoStack ?? []
+        dragBaseOffset = nil
+        statusMessage = "\(sourceImages.count) \(L10n.framesLabel) → 384×192 (.\(outputExtension))"
+    }
+
+    public func appendImagesPanel() {
+        guard !isG3ReadOnly, sourceImages.count < 30 else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.jpeg, .png, .gif, .bmp, .tiff, .heic, .webP]
+        panel.title = L10n.addImages
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        let remaining = max(0, 30 - sourceImages.count)
+        let sorted = panel.urls.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        var added: [CGImage] = []
+        for url in sorted.prefix(remaining) {
+            if let img = CasioImageRenderer.loadCGImage(from: url) {
+                added.append(img)
+                addRecentFile(url)
+            }
+        }
+        guard !added.isEmpty else { return }
+
+        if sourceImages.isEmpty {
+            loadStillImages(urls: Array(sorted.prefix(remaining)))
+            return
+        }
+
+        saveCurrentFrameEdits()
+        let firstNewIndex = sourceImages.count
+        isMutatingFrameDeck = true
+        sourceImages.append(contentsOf: added)
+        isMutatingFrameDeck = false
+        pdfPreviewRenderer = nil
+        pdfPreviewFrame = nil
+        if case .movie = mode {
+            // Keep movie mode if user just appends a frame
+        } else {
+            mode = .stillImages(sourceURLs)
+        }
+        selectFrame(firstNewIndex)
+        statusMessage = "\(sourceImages.count) \(L10n.framesLabel) → 384×192 (.g3b)"
+    }
+
+    // MARK: - Clipboard (Paste ⌘V / Copy RGB565 Preview ⌘C)
+
+    public func pasteImageFromClipboard() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            loadURLs(urls, fromDrop: false)
+            return
+        }
+
+        guard let nsImage = NSImage(pasteboard: pb),
+              let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            statusMessage = L10n.t("No image found in clipboard.", "Nessuna immagine trovata negli appunti.")
+            return
+        }
+
+        teardownMovie()
+        let fallbackURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent("clipboard.png")
+        self.sourceImages = [cgImage]
+        self.sourceURLs = [fallbackURL]
+        self.selectedFrameIndex = 0
+        self.thumbnailPage = 0
+        self.mode = .stillImages([fallbackURL])
+        self.transform = .identity
+        self.undoStack.removeAll()
+        self.redoStack.removeAll()
+        self.hasExtractedFrames = false
+        self.statusMessage = "\(cgImage.width)×\(cgImage.height) (clipboard) → 384×192 (.g3p)"
+    }
+
+    public func copyCalculatorPreviewToClipboard() {
+        guard let src = currentSourceImage else { return }
+        let xform = isG3ReadOnly ? ImageTransformState.identity : transform
+        guard let rendered = CasioImageRenderer.render(image: src, transform: xform, pixelScale: 1),
+              let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: xform.dither) else {
+            return
+        }
+        let nsImage = NSImage(cgImage: rgb565, size: NSSize(width: rgb565.width, height: rgb565.height))
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([nsImage])
+        statusMessage = L10n.t(
+            "Copied 384×192 RGB565 preview to clipboard.",
+            "Anteprima 384×192 RGB565 copiata negli appunti."
+        )
+    }
+
+    // MARK: - Export PNG
+
+    public func exportPNGPanel() {
+        guard !sourceImages.isEmpty else { return }
+        let baseName = sourceURLs.first?.deletingPathExtension().lastPathComponent ?? "g3_export"
+
+        if sourceImages.count == 1 {
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.allowedContentTypes = [.png]
+            panel.nameFieldStringValue = "\(baseName).png"
+            panel.title = L10n.exportPNG
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+
+            let xform = isG3ReadOnly ? ImageTransformState.identity : transform
+            guard let rendered = CasioImageRenderer.render(image: sourceImages[0], transform: xform, pixelScale: 1),
+                  let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: xform.dither),
+                  let pngData = NSBitmapImageRep(cgImage: rgb565).representation(using: .png, properties: [:]) else {
+                return
+            }
+            do {
+                try pngData.write(to: url, options: .atomic)
+                statusMessage = "\(L10n.t("Exported PNG:", "PNG esportato:")) \(url.lastPathComponent)"
+            } catch {
+                pendingAlert = PendingAlert(title: L10n.t("Error", "Errore"), message: error.localizedDescription)
+            }
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = L10n.t("Export PNGs Here", "Esporta PNG qui")
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        let digits = max(2, String(sourceImages.count).count)
+        let transforms = exportTransforms
+        let readOnly = isG3ReadOnly
+        var written = 0
+        for (idx, img) in sourceImages.enumerated() {
+            let xf = readOnly ? ImageTransformState.identity : transforms[idx]
+            guard let rendered = CasioImageRenderer.render(image: img, transform: xf, pixelScale: 1),
+                  let rgb565 = G3FormatEncoder.makeRGB565PreviewImage(from: rendered, ditherMode: xf.dither),
+                  let pngData = NSBitmapImageRep(cgImage: rgb565).representation(using: .png, properties: [:]) else {
+                continue
+            }
+            let outURL = folder.appendingPathComponent(String(format: "%@_%0*d.png", baseName, digits, idx + 1))
+            if (try? pngData.write(to: outURL, options: .atomic)) != nil {
+                written += 1
+            }
+        }
+        statusMessage = "\(written) PNG → \(folder.lastPathComponent)"
+    }
+
+    // MARK: - Direct USB Calculator Send
+
+    public func sendConvertedFile(to volume: MountedCalculatorVolume, onDone: @escaping () -> Void) {
+        guard canConvert else { return }
+        let fileName = defaultOutputURL()?.lastPathComponent ?? "picture.\(outputExtension)"
+        let destination = usbManager.destinationURL(for: volume, fileName: fileName)
+        let shouldEject = usbManager.ejectAfterCopy
+
+        isConverting = true
+        statusMessage = L10n.t("Sending to \(volume.name)…", "Invio a \(volume.name)…")
+
+        let images = self.sourceImages
+        let transforms = self.exportTransforms
+        let dither = self.transform.dither
+        let viewWindow = self.effectiveViewWindow
+        let startTime = self.preferences.startTime
+        let stepTime = self.preferences.stepTime
+        let isMulti = (images.count >= 2)
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let parent = destination.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+                var renderedFrames: [CGImage] = []
+                renderedFrames.reserveCapacity(images.count)
+                for (img, framing) in zip(images, transforms) {
+                    guard let rendered = CasioImageRenderer.render(image: img, transform: framing, pixelScale: 1) else {
+                        throw G3FormatError.bitmapCreationFailed
+                    }
+                    renderedFrames.append(rendered)
+                }
+
+                let data: Data
+                if isMulti {
+                    data = try G3FormatEncoder.encodeG3B(
+                        images: renderedFrames,
+                        viewWindow: viewWindow,
+                        startTime: startTime,
+                        stepTime: stepTime,
+                        ditherMode: dither
+                    )
+                } else {
+                    data = try G3FormatEncoder.encodeG3P(
+                        image: renderedFrames[0],
+                        viewWindow: viewWindow,
+                        ditherMode: dither
+                    )
+                }
+
+                try data.write(to: destination, options: .atomic)
+                let kb = Double(data.count) / 1024.0
+                await MainActor.run {
+                    self.isConverting = false
+                    let ejected = shouldEject ? self.usbManager.eject(volume: volume) : false
+                    onDone()
+                    let ejectNote = shouldEject
+                        ? (ejected
+                            ? L10n.t("\nThe calculator has been safely ejected.", "\nLa calcolatrice è stata espulsa in sicurezza.")
+                            : L10n.t("\nPlease eject the calculator manually.", "\nEspelli manualmente la calcolatrice."))
+                        : ""
+                    self.statusMessage = String(format: "%@ → %@ (%.1f KB)", fileName, volume.name, kb)
+                    self.pendingAlert = PendingAlert(
+                        title: L10n.t("Sent to Calculator", "Inviato alla calcolatrice"),
+                        message: String(format: "%@\n(%.1f KB)%@", destination.path, kb, ejectNote)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.isConverting = false
+                    self.usbManager.exportStatusMessage = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - Conversion & Saving
